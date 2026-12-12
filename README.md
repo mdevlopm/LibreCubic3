@@ -78,15 +78,13 @@ There are two packages on the [Releases](../../releases) page:
 
 ### All-in-one (stock printer)
 
-> **0.3.9 has no all-in-one package.** On a stock printer use the [0.3.7 all-in-one package](../../releases/tag/v0.3.7) first (Rinkhals 20261101_01), then update with `LibreCubic3-0.3.9-install.zip` as described under step 2 below.
-
 1. Download **`LibreCubic3-<version>-all-in-one.zip`** and unzip it to the **root** of the USB stick. It must contain `aGVscF9zb3Nf/update.swu`.
 2. Insert the USB stick while the printer is on. **Do not turn the printer off** until it restarts by itself (about 5 minutes).
    - First beep: started. The Rinkhals progress bar appears on the screen, then the printer restarts once.
    - **3 short beeps without a restart:** nothing was changed (not a Kobra 3, firmware is not 2.4.6.7, damaged download or not enough space). The reason is in `aGVscF9zb3Nf/open-kobra-bundle-install.log` on the stick.
 3. After the restart the LibreCubic3 touchscreen UI starts. If an ACE Pro was connected during installation it is already enabled; otherwise see step 5 of the vanilla-klipper part below.
 
-What it installs: Rinkhals 20261101_01, vanilla-klipper 2026-06-01 (0.3) and this LibreCubic3 version, with kobra-screen and vanilla-klipper enabled. If the same Rinkhals is already installed it is skipped. Log: `/useremain/open-kobra-bundle-install.log` and on the stick.
+What it installs: Rinkhals 20261203_01, vanilla-klipper 2026-06-01 (0.3) and this LibreCubic3 version, with kobra-screen and vanilla-klipper enabled. If the same Rinkhals is already installed it is skipped. Log: `/useremain/open-kobra-bundle-install.log` and on the stick.
 
 ### Step by step (Rinkhals already installed)
 
