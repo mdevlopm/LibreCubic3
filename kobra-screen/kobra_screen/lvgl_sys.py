@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import signal
 import struct
 import subprocess
@@ -45,6 +46,7 @@ ICON_FONT_FILE = next((p for p in ICON_FONT_CANDIDATES if p and os.path.exists(p
 # Kobra 3 panel: 480x272 mounted rotated 90 deg; values from Rinkhals common.py ScreenInfo.get()
 DEFAULT_FBDEV = "/dev/fb0"
 DEFAULT_EVDEV = "/dev/input/event0"
+DEFAULT_INPUT_DEVICES_PATH = "/proc/bus/input/devices"
 DEFAULT_DPI = 130
 TOUCH_CALIBRATION = (25, 235, 460, 25)
 MODEL_TOUCH_CALIBRATIONS = {
@@ -293,6 +295,46 @@ def _load_touch_config(env=None):
     return merged
 
 
+def _has_touch_abs(abs_hex):
+    """Return True if a /proc/bus/input/devices B: ABS= bitmap advertises X/Y pointer axes."""
+    words = [w for w in abs_hex.strip().split() if w]
+    if not words:
+        return False
+    try:
+        vals = [int(w, 16) for w in words]
+    except ValueError:
+        return False
+    # Word 0 (last hex word) always holds bits 0..31: ABS_X (0) and ABS_Y (1).
+    if (vals[-1] & 0x3) == 0x3:
+        return True
+    # Multi-touch ABS_MT_POSITION_X (53) and ABS_MT_POSITION_Y (54):
+    # - 32-bit kernel (ARMv7 Kobra 3 / KS1M): bits 21 & 22 of word 1 (vals[-2]).
+    # - 64-bit kernel: bits 53 & 54 of word 0 (vals[-1]).
+    if len(vals) >= 2 and (vals[-2] & ((1 << 21) | (1 << 22))) == ((1 << 21) | (1 << 22)):
+        return True
+    mt_64 = (1 << 53) | (1 << 54)
+    if len(vals) == 1 and (vals[-1] & mt_64) == mt_64:
+        return True
+    return False
+
+
+def find_touch_device(devices_path=DEFAULT_INPUT_DEVICES_PATH, default=DEFAULT_EVDEV):
+    """Detect the touchscreen evdev node from /proc/bus/input/devices, falling back to event0."""
+    try:
+        with open(devices_path, "r", encoding="utf-8", errors="ignore") as f:
+            blocks = f.read().split("\n\n")
+        for block in blocks:
+            abs_match = re.search(r"(?:^|\n)B:\s*ABS=([0-9a-fA-F ]+)", block)
+            if not abs_match or not _has_touch_abs(abs_match.group(1)):
+                continue
+            handler_match = re.search(r"Handlers=.*?\b(event\d+)\b", block)
+            if handler_match:
+                return "/dev/input/" + handler_match.group(1)
+    except OSError:
+        pass
+    return default
+
+
 def parse_screen_config(env=None):
     """Parse QT_QPA_PLATFORM and touch calibration, defaulting to Kobra 3."""
     env = os.environ if env is None else env
@@ -313,7 +355,12 @@ def parse_screen_config(env=None):
                 rotation = 90
         elif key == "size" and "x" in val:
             panel_size = val.strip().lower()
-    evdev = env.get("KOBRA_SCREEN_EVDEV", DEFAULT_EVDEV)
+    explicit_evdev = (env.get("KOBRA_SCREEN_EVDEV") or "").strip()
+    if explicit_evdev:
+        evdev = explicit_evdev
+    else:
+        devices_path = env.get("KOBRA_INPUT_DEVICES_PATH", DEFAULT_INPUT_DEVICES_PATH)
+        evdev = find_touch_device(devices_path=devices_path, default=DEFAULT_EVDEV)
 
     model_code = (env.get("KOBRA_MODEL_CODE") or "").strip().upper()
     if model_code in MODEL_TOUCH_CALIBRATIONS:

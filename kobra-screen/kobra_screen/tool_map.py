@@ -30,6 +30,27 @@ def used_tools(meta):
     return tools or [0]  # a file without T commands prints with the start macro's T0
 
 
+def first_tool(gcode):
+    """Return the first explicit T<n> selection in a G-code prefix, ignoring comments."""
+    if isinstance(gcode, (bytes, bytearray)):
+        text = gcode.decode("utf-8", errors="replace")
+    else:
+        text = str(gcode or "")
+    pos = 0
+    length = len(text)
+    while pos < length:
+        nl = text.find("\n", pos)
+        line = text[pos:] if nl < 0 else text[pos:nl]
+        pos = length if nl < 0 else nl + 1
+        command = line.split(";", 1)[0].strip()
+        if not command:
+            continue
+        match = re.match(r"^(?:N[0-9]+\s+)?T([0-9]+)(?:\s|$)", command, re.IGNORECASE)
+        if match:
+            return int(match.group(1))
+    return None
+
+
 def _split(value):
     if isinstance(value, (list, tuple)):
         return [str(v).strip().strip('"') for v in value]

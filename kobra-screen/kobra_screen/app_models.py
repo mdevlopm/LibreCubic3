@@ -9,7 +9,7 @@ from .widgets import HEIGHT, WIDTH
 POLL_OBJECTS = {
     "print_stats": None, "virtual_sdcard": None, "extruder": None, "heater_bed": None, "toolhead": None,
     "fan": None, "gcode_move": None, "leviq3": None, "exclude_object": None, "bed_mesh": None,
-    "ace_instance_0": None, "ace_state": None,
+    "ace_instance_0": None, "ace_state": None, "idle_timeout": None,
     "output_pin nozzle_light": None, "output_pin logo_light": None,
 }
 EXTRUDE_STEPS = (1, 5, 10, 50)
@@ -20,6 +20,8 @@ HEATING_COMMANDS = frozenset({
     "PID_CALIBRATE", "LEVIQ", "LEVIQ_AUTO_ZOFFSET", "LEVIQ_PREHEATING", "LEVIQ_WIPING", "G9111", "LOAD_FILAMENT",
     "_EXTRUDE", "_RETRACT", "_ACE_PREPARE_FOR_RETRACTION", "_ACE_PRE_TOOLCHANGE", "_ACE_POST_TOOLCHANGE", "RESUME",
     "ACE_CHANGE_TOOL", "ACE_FULL_UNLOAD", "ACE_SMART_LOAD", "ACE_SMART_UNLOAD",
+    "OK_FULL_CALIBRATION", "OK_CAL_PID_NOZZLE", "OK_CAL_PID_BED", "OK_CAL_ZOFFSET", "OK_CAL_MESH",
+    "OK_CAL_SHAPER", "OK_CAL_FLOW",
 })
 ACE_STOP_BACKUP_SEC = 30.0   # ace_stopping never lasts longer than this; normally the ACE status ends it
 ACE_RESULT_WAIT_SEC = 4.0    # after this the command's own "done" text is shown if the driver said nothing
@@ -138,4 +140,6 @@ class State:
     hostname: str = ""
     status: dict = field(default_factory=dict)
     settings: dict = field(default_factory=dict)  # configfile.settings, read once per Klipper start
+    # upper-case names of the printer's gcode_macro objects, read with `settings`; None = the read failed (retried)
+    macros: object = frozenset()
     files: list = field(default_factory=list)

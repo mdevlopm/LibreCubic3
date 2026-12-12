@@ -2,70 +2,27 @@
 
 import math
 
-from . import i18n
-from .screens_common import BRIGHTNESS_STEPS, SLEEP_TIMEOUTS, WIFI_PER_PAGE, blank, light_buttons, section
-from .widgets import Button, Card, Icon, Label, Row
+from . import i18n, theme
+from .screens_common import (BRIGHTNESS_STEPS, LIST_H, SLEEP_TIMEOUTS, WIFI_PER_PAGE, blank, menu_row, section,
+                             stack)
+from .widgets import Bar, Button, Card, Icon, Label, Row
 
 
-def settings(app):
-    state = app.state
-    auto = int(app.get("leviq3", "auto_zoffset_on_off"))
-    has_leviq = bool(state.status.get("leviq3"))
-    # Read kobra-screen version from app.json or .open-kobra-version
-    screen_version = "?"
+def _screen_version(app):
+    """kobra-screen version from app.json or .open-kobra-version ("?" when neither is readable)."""
+    import json
+    import os
+    version = "?"
     if app.app_root:
-        import json
-        import os
-        candidates = [
-            os.path.join(app.app_root, "app.json"),
-            "/useremain/home/rinkhals/.open-kobra-version",
-        ]
-        for path in candidates:
+        for path in (os.path.join(app.app_root, "app.json"), "/useremain/home/rinkhals/.open-kobra-version"):
             try:
-                if path.endswith(".json"):
-                    with open(path) as f:
-                        screen_version = json.load(f).get("version", "?")
-                else:
-                    with open(path) as f:
-                        screen_version = f.read().strip() or "?"
-                if screen_version != "?":
-                    break
+                with open(path) as f:
+                    version = json.load(f).get("version", "?") if path.endswith(".json") else (f.read().strip() or "?")
             except (OSError, ValueError, KeyError):
-                pass
-    header = Card([
-        Row(19, [
-            Label((state.hostname or "Kobra 3") + " · " + screen_version,
-                  size="small", color="muted", weight=1.35),
-            Label("Z %.3f mm" % app.get("leviq3", "z_offset"),
-                  size="small", color="tertiary", align="right", weight=0.82),
-        ]),
-    ], pad=4, gap=0)
-    items = [
-        Row(44, [Button(app.tr("Otomatik Z-offset"), app.when(
-            app.ready and has_leviq, lambda: app.gcode("LEVIQ_AUTO_ZOFFSET_ON_OFF ON_OFF=%d" % (0 if auto else 1))),
-            "card", icon="zoffset", align="left", toggle=bool(auto))]),
-        Row(44, [
-            Button(app.tr("Ekran"), lambda: app.open("display"), "card", icon="light", align="left"),
-            Button(app.tr("Ses"), lambda: app.open("sound"), "card", icon="info", align="left"),
-        ]),
-        Row(44, [
-            Button(app.tr("Wi-Fi"), lambda: app.open("wifi"), "card", icon="wifi", align="left"),
-            Button(app.tr("Sınırlar"), lambda: app.open("limits"), "card", icon="lock", align="left"),
-        ]),
-        light_buttons(app, height=44),
-        Row(44, [Button(app.tr("Dil / Language"), lambda: app.open("language"),
-            "card", icon="extension", align="left", right_icon="next")]),
-        Row(44, [Button(app.tr("Ekranı kalibre et"), lambda: app.open_touch_calibration(),
-            "card", icon="move", align="left", right_icon="next")]),
-        Row(44, [
-            Button(app.tr("Güncelleme"), lambda: app.open("updates"), "card", icon="refresh", align="left"),
-            Button(app.tr("Sistem"), lambda: app.open("system"), "card", icon="settings", align="left"),
-        ]),
-    ]
-    return [
-        Card([header, Card(items, color="bg", border=None, radius=0, pad=0, gap=2)],
-             color="bg", border=None, radius=0, pad=0, gap=3),
-    ]
+                continue
+            if version != "?":
+                break
+    return version
 
 
 def system_page(app, arg):
@@ -74,41 +31,25 @@ def system_page(app, arg):
         app.return_to_stock,
         "primary",
     )
-    locked = bool(app.heating_lock)
-    ext_locked = bool(getattr(app, "extrusion_lock", False))
-
-    def on_ext_toggle():
-        if getattr(app, "extrusion_lock", False):
-            app.confirm(
-                app.tr("Hotend soğutma fanı takılı mı?"),
-                lambda: app.set_extrusion_lock(False),
-                "danger",
-            )
-        else:
-            app.set_extrusion_lock(True)
-
-    return [Card([
+    state = app.state
+    return stack([
         Card([
-            section(app.tr("Güvenlik"), app.tr("Açık") if (locked or ext_locked) else app.tr("Kapalı"),
-                    color="warn" if (locked or ext_locked) else "muted"),
-            Row(18, [Label(app.tr("Nozul ve tabla ısıtmayı engeller"), size="tab", color="tertiary")]),
-            Row(42, [Button(app.tr("Isıtma kilidi"), lambda: app.toggle_heating_lock(),
-                            "card", icon="lock", align="left", toggle=locked)]),
-            Row(42, [Button(app.tr("Ekstrüzyon kilidi"), on_ext_toggle,
-                            "card", icon="lock", align="left", toggle=ext_locked)]),
-            Row(42, [Button(app.tr("Isıtmadan önce sor"),
-                            lambda: app.set_heating_confirm_skip(not app.heating_confirm_skip),
-                            "card", icon="warning", align="left", toggle=not app.heating_confirm_skip)]),
-        ], pad=5, gap=2),
-        Row(42, [Button(app.tr("Klipper'ı yeniden başlat"), lambda: app.confirm(
-            app.tr("Klipper yeniden başlatılsın mı?"), lambda: app.do(app.restart_klipper, app.tr("Klipper yeniden başlatıldı"))),
-            "card", icon="refresh", align="left", right_icon="next")]),
-        Row(42, [Button(app.tr("Yazıcıyı yeniden başlat"), app.when(not app.printing, lambda: app.confirm(
+            Row(19, [Label(state.hostname or "Kobra 3", size="small", color="muted", weight=1.0),
+                     Label("kobra-screen " + (app.app_version or _screen_version(app)), size="small", color="tertiary", align="right",
+                           weight=1.4)]),
+        ], pad=8, gap=0),
+        menu_row(app, "Güncelleme", "updates", "refresh", app.tr("Sürümler, güncellemeler")),
+        menu_row(app, "Klipper'ı yeniden başlat", lambda: app.confirm(
+            app.tr("Klipper yeniden başlatılsın mı?"),
+            lambda: app.do(app.restart_klipper, app.tr("Klipper yeniden başlatıldı"))), "refresh", right=None),
+        menu_row(app, "Yazıcıyı yeniden başlat", app.when(not app.printing, lambda: app.confirm(
             app.tr("Yazıcı yeniden başlatılsın mı?"), lambda: app.do(app.client.machine_reboot), "danger")),
-            "outline_danger", icon="power", align="left")]),
-        Row(42, [Button(app.tr("Stok moda dön"), app.when(not app.printing, confirm_stock),
-            "card", icon="back", align="left")]),
-    ], color="bg", border=None, radius=0, pad=0, gap=3)]
+            "power", enabled=not app.printing, right=None),
+        menu_row(app, "Stok moda dön", app.when(not app.printing, confirm_stock), "back",
+                 enabled=not app.printing, right=None),
+        Row(LIST_H, [Button(app.tr("Acil durdurma"), app.request_emergency_stop, "outline_danger", icon="stop",
+                            align="left")]),
+    ])
 
 
 def language_page(app, arg):
@@ -126,6 +67,40 @@ def language_page(app, arg):
             align="left",
         )]))
     return rows
+
+
+def theme_page(app, arg):
+    current = getattr(app, "theme_name", theme.current_theme())
+    rows = []
+    for code, name, desc in theme.available_themes():
+        selected = (code == current)
+        rows.append(Row(52, [Button(
+            app.tr(name),
+            lambda c=code: app.set_theme(c),
+            "active" if selected else "card",
+            icon="check" if selected else "palette",
+            align="left",
+            sub=app.tr(desc),
+        )]))
+    rows.append(Card([
+        section(app.tr("Önizleme"), app.tr("Seçim kalıcıdır"), color="tertiary", w1=0.85, w2=1.15),
+        Row(34, [
+            Card([Row(22, [Label(app.tr("Vurgu"), size="small", color="on_accent", align="center")])],
+                 color="primary", border=None, radius=10, pad=6, gap=0),
+            Card([Row(22, [Label(app.tr("Aktif"), size="small", color="active_text", align="center")])],
+                 color="active", border="accent", radius=10, pad=6, gap=0),
+            Card([Row(22, [Label(app.tr("Kart"), size="small", color="text", align="center")])],
+                 color="surface2", border="border_subtle", radius=10, pad=6, gap=0),
+        ]),
+        # every theme drawn with its own colours, so the difference is visible whichever one is active
+        Row(34, [Card([Row(22, [Label(app.tr(name).split()[0], size="small", color=theme.THEMES[code]["colors"]["text"],
+                                      align="center")])],
+                      color=theme.THEMES[code]["colors"]["bg"], border=theme.THEMES[code]["colors"]["accent"],
+                      radius=8, pad=4, gap=0)
+                 for code, name, _ in theme.available_themes()]),
+        Row(8, [Bar(0.68, color="accent")]),
+    ], pad=10, gap=8))
+    return stack(rows, gap=6)
 
 
 def touch_calibration_view(app):
@@ -182,8 +157,8 @@ def touch_calibration_view(app):
     rows = [
         Card([
             section(app.tr("Mevcut ayar"), "Kobra 3" if not cal.prev_swap else app.tr("Takaslı")),
-            Row(19, [Label(app.tr("Kalibrasyon"), size="small", color="muted", weight=0.8),
-                     Label(cur_txt, size="small", align="right", weight=1.4)]),
+            Row(19, [Label(app.tr("Kalibrasyon"), size="small", color="muted", weight=1.0),
+                     Label(cur_txt, size="small", align="right", weight=1.3)]),
             Row(19, [Label(app.tr("Eksen takası"), size="small", color="muted", weight=0.9),
                      Label(app.tr("Evet") if cal.prev_swap else app.tr("Hayır"), size="small", align="right", weight=1.1)]),
             Row(58, [Label(app.tr("4 köşedeki hedeflere ve doğrulama için orta hedefe sırayla dokunun."),

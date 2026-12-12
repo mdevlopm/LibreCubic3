@@ -145,13 +145,18 @@ def read_ace_config(config):
     ace_config["toolhead_retraction_speed"] = config.getint("toolhead_retraction_speed", 10)
     ace_config["toolhead_retraction_length"] = config.getint("toolhead_retraction_length", 40)
     ace_config["toolhead_full_purge_length"] = config.getint("toolhead_full_purge_length", 22)
+    # Physical filament path from toolhead sensor to nozzle; used to avoid
+    # counting filament that is still inside the path as already purged.
+    ace_config["sensor_to_nozzle_path_length"] = config.getfloat(
+        "sensor_to_nozzle_path_length", 50.0
+    )
     ace_config["toolhead_slow_loading_speed"] = config.getint("toolhead_slow_loading_speed", 5)
     ace_config["extruder_feeding_length"] = config.getint("extruder_feeding_length", 1)
     ace_config["extruder_feeding_speed"] = config.getint("extruder_feeding_speed", 5)
     ace_config["timeout_multiplier"] = config.getint("timeout_multiplier", 2)
     ace_config["default_color_change_purge_length"] = config.getint("default_color_change_purge_length", "50")
     ace_config["default_color_change_purge_speed"] = config.getint("default_color_change_purge_speed", "400")
-    ace_config["purge_max_chunk_length"] = config.getint("purge_max_chunk_length", "300")
+    ace_config["purge_max_chunk_length"] = config.getint("purge_max_chunk_length", "150")
     ace_config["purge_multiplier"] = config.getfloat("purge_multiplier", "1.0")
     ace_config["pre_cut_retract_length"] = config.getint("pre_cut_retract_length", "2")
     ace_config["status_debug_logging"] = config.getboolean("status_debug_logging", False)

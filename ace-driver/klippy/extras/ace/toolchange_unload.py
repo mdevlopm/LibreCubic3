@@ -101,7 +101,7 @@ class ToolchangeUnloadHelper:
             )
 
     @toolchange_in_progress_guard
-    def smart_unload(self, tool_index=-1, prepare_toolhead=True, keep_heater=False):
+    def smart_unload(self, tool_index=-1, prepare_toolhead=True, keep_heater=False, safe_unknown=False):
         """
         Unload with slot cycling when tool is unknown.
 
@@ -288,6 +288,9 @@ class ToolchangeUnloadHelper:
                 else park_to_toolhead_len
             )
 
+            if safe_unknown and toolhead_triggered and not mgr.has_rdm_sensor():
+                return self._unload_unknown_nozzle_only(retract_length, retract_speed, retract_speed_mmmin)
+
             return mgr._identify_and_unload_by_cycling(
                 current_tool_index,
                 tool_index,
@@ -325,6 +328,40 @@ class ToolchangeUnloadHelper:
             f"rdm_triggered={rdm_triggered}"
         )
         raise Exception("Unexpected state in smart_unload")
+
+    def _unload_unknown_nozzle_only(self, retract_length, retract_speed, retract_speed_mmmin):
+        """Empty the nozzle of filament nobody knows, without rewinding any slot from the ACE.
+
+        Used when no tool is recorded and the printer has no path (RDM) sensor: the slot cannot be proven, and a long
+        rewind of a wrong slot could pull that slot's filament completely out of the ACE. The tip was already cut by
+        prepare_toolhead. Only the extruder retracts (retract_length), together with a short ACE retract of the slot that
+        feed assist is feeding, when ACE knows one. The caller stops the print start afterwards.
+        """
+        mgr = self.manager
+        hint = None
+        for instance_num, instance in enumerate(mgr.instances):
+            slot = getattr(instance, "_feed_assist_index", -1)
+            if isinstance(slot, int) and 0 <= slot < instance.SLOT_COUNT \
+                    and instance.inventory[slot].get("status", "empty") != "empty":
+                hint = instance.tool_offset + slot
+                break
+        mgr.gcode.respond_info(
+            "ACE: Unknown filament and no path sensor - pulling it out of the nozzle only "
+            f"({retract_length:.0f}mm extruder retract"
+            + (f" + {retract_length:.0f}mm ACE retract of feed assist slot T{hint}" if hint is not None else "")
+            + "), no long rewind of any slot"
+        )
+        try:
+            if hint is not None:
+                mgr.execute_coordinated_retraction(retract_length, retract_speed, retract_speed_mmmin, hint)
+            else:
+                mgr._extruder_move(-abs(retract_length), retract_speed, wait_for_move_end=True)
+        finally:
+            mgr.gcode.run_script_from_command("G92 E0")
+        cleared = not mgr.get_instant_switch_state(SENSOR_TOOLHEAD)
+        if cleared:
+            mgr.state.set("ace_filament_pos", FILAMENT_STATE_BOWDEN)
+        return cleared
 
     def _identify_and_unload_by_cycling(
         self,
@@ -464,6 +501,23 @@ class ToolchangeUnloadHelper:
                     )
                 else:
                     slots_to_try.append((start_instance_num, start_slot, current_tool_index))
+
+        # The slot ACE is feeding right now (feed assist) is the best evidence for which
+        # filament sits in the nozzle when no tool is recorded: test it second.
+        for instance_num, instance in enumerate(mgr.instances):
+            assist_slot = getattr(instance, "_feed_assist_index", -1)
+            if not isinstance(assist_slot, int) or not 0 <= assist_slot < instance.SLOT_COUNT:
+                continue
+            assist_tool = instance.tool_offset + assist_slot
+            if (instance_num, assist_slot, assist_tool) in slots_to_try:
+                continue
+            if instance.inventory[assist_slot].get("status", "empty") == "empty":
+                continue
+            mgr.gcode.respond_info(
+                f"ACE[{instance_num}]: Feed assist is active on slot {assist_slot} (T{assist_tool}) - "
+                f"testing it first"
+            )
+            slots_to_try.append((instance_num, assist_slot, assist_tool))
 
         # Add all other non-empty slots
         for instance_num, instance in enumerate(mgr.instances):

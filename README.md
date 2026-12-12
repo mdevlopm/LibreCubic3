@@ -10,9 +10,9 @@ On the printer and in this repository's folders the package keeps its internal n
 
 | Component | Purpose |
 |---|---|
-| **kobra-screen** | A new touchscreen UI for mainline Klipper + Moonraker (English / Turkish): printing (with bed mesh and Z probe on/off per print, and automatic ACE slot matching: each colour in the file goes to the loaded slot with the same material and the closest colour), temperatures, axes, files, ACE Pro slots and drying, Wi-Fi, wizards (Z-offset measurement, nozzle cleaning, cold pull, PID, input shaper), system status (CPU, memory, MCU load). Installed **disabled**. |
+| **kobra-screen** | A new touchscreen UI for mainline Klipper + Moonraker (English / Turkish / German; dark, light and classic themes; four sections: Home, Control, Filament, Settings): printing (with bed mesh and Z probe on/off per print, and automatic ACE slot matching: each colour in the file goes to the loaded slot with the same material and the closest colour), temperatures, axes, files, ACE Pro slots and drying, Wi-Fi, USB file browser (copy, print, delete), wizards (Z-offset measurement, nozzle cleaning, cold pull, PID, input shaper), **printer calibration** under Settings → Calibration (nozzle and bed PID, LeviQ3 Z-offset, full bed mesh, input shaper, pressure-advance test tower; one run, saved once at the end), system status (CPU, memory, MCU load). Installed **disabled**. |
 | **ACE Pro driver** | Klipper driver for the ACE Pro: load/unload, drying, RFID, tangle protection, per-print tool-to-slot map (`ACE_SET_TOOL_MAP`), RFID recognition off while printing (like the stock software, so drying during a print keeps working). Based on [Kobra-S1/ACEPRO](https://github.com/Kobra-S1/ACEPRO) with fixes for USB disconnects, drying and error handling. With no ACE plugged in, the printer prints from an external spool like stock (tool changes are skipped, the normal runout sensor is used). |
-| **Print start and motion** | Stock Kobra 3 Y travel limit (260 mm) and X driver interpolation, a nozzle wipe that first probes the bed next to the wiper, purging only over the purge chute, retraction before the nozzle moves over the bed, and a shorter purge line. |
+| **Print start and motion** | Stock Kobra 3 Y travel limit (260 mm) and X driver interpolation, a nozzle wipe that first probes the bed next to the wiper, purging only over the purge chute, retraction before the nozzle moves over the bed. At print start it knows which filament is in the nozzle: the same tool is only primed, a different one is cut, retracted, loaded and purged over the chute, and every start ends with a purge line before the print. |
 | **LeviQ3** | A mainline Klipper re-implementation of the stock firmware's automatic Z-offset (nozzle contact) and bed leveling commands. |
 | **numpy** | numpy built for the printer's CPU and C library, so Klipper's resonance measurement (`SHAPER_CALIBRATE`) works on the printer itself. |
 | **Boot guard** | If a Rinkhals or Klipper update deletes the LeviQ3 files, restores them at boot; if it cannot, it makes sure Klipper still starts. |
@@ -25,31 +25,31 @@ The package never writes to Anycubic's stock files; it only adds files to the Ri
 <table>
   <tr>
     <td><img src="docs/screenshots/01-home-idle.png" width="180" alt="Home"></td>
-    <td><img src="docs/screenshots/04-home-printing.png" width="180" alt="Printing"></td>
-    <td><img src="docs/screenshots/13-spools-dryer.png" width="180" alt="Spools and ACE dryer"></td>
-    <td><img src="docs/screenshots/14-slot.png" width="180" alt="ACE slot"></td>
+    <td><img src="docs/screenshots/05-home-printing.png" width="180" alt="Printing"></td>
+    <td><img src="docs/screenshots/14-filament-slots.png" width="180" alt="Filament: ACE slots"></td>
+    <td><img src="docs/screenshots/29-printer-calibration-choose-the-steps.png" width="180" alt="Printer calibration"></td>
   </tr>
   <tr>
     <td align="center">Home</td>
     <td align="center">Printing</td>
-    <td align="center">Spools and ACE dryer</td>
-    <td align="center">ACE slot</td>
+    <td align="center">Filament (ACE slots)</td>
+    <td align="center">Printer calibration</td>
   </tr>
   <tr>
-    <td><img src="docs/screenshots/07-control-heat.png" width="180" alt="Temperatures"></td>
-    <td><img src="docs/screenshots/25-bed-mesh.png" width="180" alt="Bed mesh"></td>
-    <td><img src="docs/screenshots/20-tools.png" width="180" alt="Tools"></td>
-    <td><img src="docs/screenshots/31-settings.png" width="180" alt="Settings"></td>
+    <td><img src="docs/screenshots/08-control-heat.png" width="180" alt="Temperatures"></td>
+    <td><img src="docs/screenshots/26-bed-mesh.png" width="180" alt="Bed mesh"></td>
+    <td><img src="docs/screenshots/15-filament-drying.png" width="180" alt="ACE drying"></td>
+    <td><img src="docs/screenshots/23-settings.png" width="180" alt="Settings"></td>
   </tr>
   <tr>
     <td align="center">Temperatures</td>
     <td align="center">Bed mesh</td>
-    <td align="center">Tools and wizards</td>
+    <td align="center">ACE drying</td>
     <td align="center">Settings</td>
   </tr>
 </table>
 
-**All 51 screens, one per page:** [docs/screenshots](docs/screenshots/README.md) · **everything on one sheet:** [sheet.png](docs/screenshots/sheet.png)
+**All 55 screens, one per page:** [docs/screenshots](docs/screenshots/README.md) · **everything on one sheet:** [sheet.png](docs/screenshots/sheet.png)
 
 ## Requirements
 
@@ -77,6 +77,8 @@ There are two packages on the [Releases](../../releases) page:
 - **`LibreCubic3-<version>-install.zip`**: if Rinkhals and vanilla-klipper are already installed, or to update LibreCubic3.
 
 ### All-in-one (stock printer)
+
+> **0.3.9 has no all-in-one package.** On a stock printer use the [0.3.7 all-in-one package](../../releases/tag/v0.3.7) first (Rinkhals 20261101_01), then update with `LibreCubic3-0.3.9-install.zip` as described under step 2 below.
 
 1. Download **`LibreCubic3-<version>-all-in-one.zip`** and unzip it to the **root** of the USB stick. It must contain `aGVscF9zb3Nf/update.swu`.
 2. Insert the USB stick while the printer is on. **Do not turn the printer off** until it restarts by itself (about 5 minutes).
@@ -139,7 +141,7 @@ cd open-kobra
 
 The result is `open-kobra/dist/install/aGVscF9zb3Nf/update.swu`; copy that folder to the root of the USB stick.
 
-The all-in-one package: put Rinkhals' `update-k2p-k3.swu` (20261101_01) and vanilla-klipper's `app-vanilla-klipper-k2p-k3.swu` (2026-06-01) into `open-kobra/vendor/bundle/` (download links and SHA-256 at the top of `build_bundle.sh`), then run `./build_bundle.sh`. `./test_bundle.sh` runs the real Rinkhals, vanilla-klipper and LibreCubic3 installers on a simulated stock printer (needs `bwrap`).
+The all-in-one package: put Rinkhals' `update-k2p-k3.swu` (20261203_01) and vanilla-klipper's `app-vanilla-klipper-k2p-k3.swu` (2026-06-01) into `open-kobra/vendor/bundle/` (download links and SHA-256 at the top of `build_bundle.sh`), then run `./build_bundle.sh`. `./test_bundle.sh` runs the real Rinkhals, vanilla-klipper and LibreCubic3 installers on a simulated stock printer (needs `bwrap`).
 
 Tests:
 

@@ -5,8 +5,8 @@
 #
 # Inputs (pinned by SHA-256, never modified except the last line of the
 # Rinkhals installer, see below):
-#   Rinkhals 20261101_01 update-k2p-k3.swu
-#     https://github.com/rinkhals-community/Rinkhals/releases/download/20261101_01/update-k2p-k3.swu
+#   Rinkhals 20261203_01 update-k2p-k3.swu
+#     https://github.com/rinkhals-community/Rinkhals/releases/download/20261203_01/update-k2p-k3.swu
 #   vanilla-klipper 2026-06-01 app-vanilla-klipper-k2p-k3.swu
 #     https://github.com/Kobra-S1/vanilla-klipper-swu/raw/main/releases/2026-06-01/app-vanilla-klipper-k2p-k3.swu
 # Default location vendor/bundle/; override with OPEN_KOBRA_RINKHALS_SWU and
@@ -18,8 +18,8 @@ PROJECT_ROOT=$(cd "$(dirname "$0")" && pwd)
 K3_SWU_PASSWORD="U2FsdGVkX19deTfqpXHZnB5GeyQ/dtlbHjkUnwgCi+w="
 
 RINKHALS_SWU="${OPEN_KOBRA_RINKHALS_SWU:-$PROJECT_ROOT/vendor/bundle/update-k2p-k3.swu}"
-RINKHALS_SHA256=b4b38811f8e5909c1bb34224fd6008e36b0f29e2b5b8ea5dfd248cc38001b44c
-RINKHALS_URL=https://github.com/rinkhals-community/Rinkhals/releases/download/20261101_01/update-k2p-k3.swu
+RINKHALS_SHA256=674aa77ab651b5848783f82132430aa054c1135266d5bb4eb9419eb92686b270
+RINKHALS_URL=https://github.com/rinkhals-community/Rinkhals/releases/download/20261203_01/update-k2p-k3.swu
 VK_SWU="${OPEN_KOBRA_VANILLA_KLIPPER_SWU:-$PROJECT_ROOT/vendor/bundle/app-vanilla-klipper-k2p-k3.swu}"
 VK_SHA256=64171e66c2972b1dcc2394591799163ed286e27aa0382cdcd83e4d6c282c6eb5
 VK_URL=https://github.com/Kobra-S1/vanilla-klipper-swu/raw/main/releases/2026-06-01/app-vanilla-klipper-k2p-k3.swu

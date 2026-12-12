@@ -484,6 +484,9 @@ fail_install() {
         rm -rf "$RUN_BAK_DIR/files" 2>/dev/null || true
     fi
     rollback
+    if [ -f "$ROOT/useremain/update.swu" ] && [ ! -L "$ROOT/useremain/update.swu" ]; then
+        rm -f "$ROOT/useremain/update.swu" 2>/dev/null || true
+    fi
     if [ "$ROLLBACK_FAILED" = "1" ]; then
         log_msg "KRİTİK: GERİ ALMA TAMAMLANAMADI — elle müdahale gerekli! Yedek konumu: $RUN_BAK_DIR"
         beep_critical
@@ -498,6 +501,9 @@ on_signal() {
     trap - INT TERM HUP 2>/dev/null || true
     log_msg "SİNYAL ($SIG_NAME): Kurulum yarıda kesildi, geri alınıyor..."
     rollback
+    if [ -f "$ROOT/useremain/update.swu" ] && [ ! -L "$ROOT/useremain/update.swu" ]; then
+        rm -f "$ROOT/useremain/update.swu" 2>/dev/null || true
+    fi
     if [ "$ROLLBACK_FAILED" = "1" ]; then
         log_msg "KRİTİK: SİNYAL SONRASI GERİ ALMA TAMAMLANAMADI — elle müdahale gerekli! Yedek: $RUN_BAK_DIR"
         beep_critical
@@ -1881,6 +1887,18 @@ while IFS= read -r BAK_PATH; do
     fi
 done < "$PRUNE_LIST"
 rm -f "$PRUNE_LIST" 2>/dev/null || true
+
+# Clear stale Rinkhals one-shot installer reboot marker and internal /useremain/update.swu copy
+if [ -f "$RINKHALS_DIR/.reboot-marker" ] && [ ! -L "$RINKHALS_DIR/.reboot-marker" ]; then
+    rm -f "$RINKHALS_DIR/.reboot-marker" 2>/dev/null || true
+fi
+if [ -f "$ROOT/useremain/update.swu" ] && [ ! -L "$ROOT/useremain/update.swu" ]; then
+    if rm -f "$ROOT/useremain/update.swu" 2>/dev/null; then
+        log_msg "Dahili paket dosyası temizlendi: $ROOT/useremain/update.swu"
+    else
+        log_msg "UYARI: Dahili paket dosyası silinemedi: $ROOT/useremain/update.swu"
+    fi
+fi
 
 # Clean extracted staging folder only if UPDATE_PATH is exact /useremain/update_swu
 EXPECTED_UPDATE_DIR="$ROOT/useremain/update_swu"

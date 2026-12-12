@@ -201,6 +201,9 @@ ensure_stock_ui() {
 abort_uninstall() {
     log_msg "HATA: $*"
     log_msg "Kurtarma: Sorunu giderip aynı kaldırma paketini yeniden uygulayın; yedekler korundu."
+    if [ -f "$ROOT/useremain/update.swu" ] && [ ! -L "$ROOT/useremain/update.swu" ]; then
+        rm -f "$ROOT/useremain/update.swu" 2>/dev/null || true
+    fi
     beep_error
     exit 1
 }
@@ -210,6 +213,13 @@ is_klipper_user_cfg_rel() {
         */printer.klipper.cfg|printer.klipper.cfg|*/printer.cfg|printer.cfg)
             return 0
             ;;
+    esac
+    return 1
+}
+
+is_rinkhals_sys_rel() {
+    case "$1" in
+        useremain/rinkhals/*) return 0 ;;
     esac
     return 1
 }
@@ -378,17 +388,101 @@ strip_open_kobra_block() {
 
 log_msg "open-kobra kaldırma işlemi başlatılıyor..."
 
-if [ ! -d "$RINKHALS_DIR" ]; then
-    abort_uninstall "Rinkhals dizini bulunamadı ($RINKHALS_DIR)."
-fi
-
-if [ ! -d "$RINKHALS_HOME" ] || [ ! -w "$RINKHALS_HOME" ]; then
-    abort_uninstall "Rinkhals kullanıcı dizini yazılabilir değil: $RINKHALS_HOME"
-fi
-
 STOCK_START_SH="$ROOT/userdata/app/gk/start.sh"
 if [ -f "$STOCK_START_SH" ] && [ ! -L "$STOCK_START_SH" ] && ! check_rescue_block_balance "$STOCK_START_SH"; then
     abort_uninstall "$STOCK_START_SH içinde eşleşmemiş '# open-kobra-rescue/begin' veya '# open-kobra-rescue/end' var; veri kaybını önlemek için hiçbir şeye dokunulmadı."
+fi
+
+# Stock-cleanup mode: only when persistent /useremain/home/rinkhals is also gone
+# (e.g. full rinkhals-uninstall.sh ran first). If /useremain/home/rinkhals still
+# exists even after /useremain/rinkhals was removed, run the full home cleanup &
+# baseline restore below so user configs, apps, and vanilla ACE driver are cleaned
+# cleanly without deleting the baseline prematurely or recreating /useremain/rinkhals.
+if [ ! -d "$RINKHALS_HOME" ]; then
+    log_msg "Rinkhals kullanıcı dizini yok ($RINKHALS_HOME); stok kalıntı temizleme modu başlatılıyor..."
+    if [ ! -w "$ROOT/useremain" ]; then
+        abort_uninstall "/useremain yazılabilir değil: $ROOT/useremain"
+    fi
+    RESCUE_WATCH_PID_FILE="$ROOT/tmp/open-kobra-rescue-watch.pid"
+    if [ -f "$RESCUE_WATCH_PID_FILE" ]; then
+        RW_PID=$(tr -d ' \t\r\n' < "$RESCUE_WATCH_PID_FILE" 2>/dev/null || true)
+        case "$RW_PID" in
+            ''|*[!0-9]*) ;;
+            *)
+                if kill -0 "$RW_PID" 2>/dev/null; then
+                    RW_CMDLINE="${OPEN_KOBRA_PROC_ROOT:-$ROOT/proc}/$RW_PID/cmdline"
+                    [ -r "$RW_CMDLINE" ] || RW_CMDLINE="/proc/$RW_PID/cmdline"
+                    if [ -r "$RW_CMDLINE" ] && tr '\0' ' ' < "$RW_CMDLINE" 2>/dev/null | awk 'index($0, "rescue.sh") > 0 { f=1; exit } END { exit !f }'; then
+                        kill "$RW_PID" 2>/dev/null || true
+                    fi
+                fi
+                ;;
+        esac
+        rm -f "$RESCUE_WATCH_PID_FILE" 2>/dev/null || true
+    fi
+    strip_rescue_hook_block "$STOCK_START_SH" || abort_uninstall "start.sh içinden kurtarma bloğu temizlenemedi."
+    rm -rf "$ROOT/useremain/open-kobra/rescue" || abort_uninstall "Kurtarma dizini silinemedi: $ROOT/useremain/open-kobra/rescue"
+    [ ! -e "$ROOT/useremain/open-kobra/rescue" ] || abort_uninstall "Kurtarma dizini silindikten sonra hala duruyor: $ROOT/useremain/open-kobra/rescue"
+    rmdir "$ROOT/useremain/open-kobra" 2>/dev/null || true
+    if [ -d "$ROOT/useremain/open-kobra-bundle" ] && [ ! -L "$ROOT/useremain/open-kobra-bundle" ]; then
+        if rm -rf "$ROOT/useremain/open-kobra-bundle" 2>/dev/null; then
+            log_msg "Yarım paket dizini temizlendi: $ROOT/useremain/open-kobra-bundle"
+        else
+            log_msg "UYARI: Yarım paket dizini silinemedi: $ROOT/useremain/open-kobra-bundle"
+        fi
+    fi
+    if [ -f "$RINKHALS_DIR/.reboot-marker" ] && [ ! -L "$RINKHALS_DIR/.reboot-marker" ]; then
+        if rm -f "$RINKHALS_DIR/.reboot-marker" 2>/dev/null; then
+            log_msg "Kalıntı .reboot-marker temizlendi."
+        else
+            log_msg "UYARI: Kalıntı .reboot-marker silinemedi."
+        fi
+    fi
+    rm -rf "$BASELINE_DIR" "$TARGETS_MANIFEST" 2>/dev/null || true
+    for LEFTOVER_BAK in "$BAK_BASE"/open-kobra-*; do
+        [ -e "$LEFTOVER_BAK" ] || [ -L "$LEFTOVER_BAK" ] || continue
+        if rm -rf "$LEFTOVER_BAK" 2>/dev/null; then
+            log_msg "Kalıntı yedek temizlendi: $LEFTOVER_BAK"
+        else
+            log_msg "UYARI: Kalıntı yedek silinemedi: $LEFTOVER_BAK"
+        fi
+    done
+    rmdir "$BAK_BASE" 2>/dev/null || true
+    if [ -f "$ROOT/useremain/update.swu" ] && [ ! -L "$ROOT/useremain/update.swu" ]; then
+        if rm -f "$ROOT/useremain/update.swu" 2>/dev/null; then
+            log_msg "Dahili paket dosyası temizlendi: $ROOT/useremain/update.swu"
+        else
+            log_msg "UYARI: Dahili update.swu silinemedi."
+        fi
+    fi
+    EXPECTED_UPDATE_DIR="$ROOT/useremain/update_swu"
+    if [ "$UPDATE_PATH" = "$EXPECTED_UPDATE_DIR" ] && [ ! -L "$UPDATE_PATH" ]; then
+        log_msg "Geçici güncelleme dizini temizleniyor: $UPDATE_PATH"
+        cd "${ROOT:-/}" || cd / || true
+        rm -rf "$UPDATE_PATH" || log_msg "UYARI: Geçici güncelleme dizini temizlenemedi: $UPDATE_PATH"
+    fi
+    if [ -f "$USB_DIR/update.swu" ] && [ ! -L "$USB_DIR/update.swu" ]; then
+        if rm -f "$USB_DIR/update.swu" 2>/dev/null; then
+            log_msg "USB paket dosyası temizlendi: $USB_DIR/update.swu"
+        else
+            log_msg "UYARI: USB paket dosyası silinemedi: $USB_DIR/update.swu"
+        fi
+    fi
+    sync 2>/dev/null || true
+    log_msg "open-kobra stok kalıntı temizliği tamamlandı."
+    beep 500
+    exit 0
+fi
+
+if [ ! -w "$RINKHALS_HOME" ]; then
+    abort_uninstall "Rinkhals kullanıcı dizini yazılabilir değil: $RINKHALS_HOME"
+fi
+
+RINKHALS_DIR_PRESENT=0
+if [ -d "$RINKHALS_DIR" ]; then
+    RINKHALS_DIR_PRESENT=1
+else
+    log_msg "NOT: $RINKHALS_DIR bulunamadı; $RINKHALS_HOME kalıcı dizini tam temizlenecek, silinmiş $RINKHALS_DIR hedefleri yeniden oluşturulmayacak."
 fi
 
 # 1. Pre-destructive integrity checks BEFORE touching any installed files
@@ -420,6 +514,9 @@ if [ -d "$BASELINE_DIR" ]; then
         if is_klipper_user_cfg_rel "$REL"; then
             continue
         fi
+        if [ "$RINKHALS_DIR_PRESENT" = "0" ] && is_rinkhals_sys_rel "$REL"; then
+            continue
+        fi
         SRC="$BASELINE_DIR/files/$REL"
         if [ ! -e "$SRC" ] && [ ! -L "$SRC" ]; then
             abort_uninstall "Yedek dosyası eksik ($SRC) — hiçbir uygulama veya yapılandırma silinmeden durduruldu."
@@ -444,6 +541,9 @@ if [ "$HAS_VALID_BASELINE" = "1" ] && [ -f "$BASELINE_DIR/ace-orig.md5" ]; then
         [ -n "$ACE_MLINE" ] || continue
         ACE_EXP=$(printf '%s\n' "$ACE_MLINE" | awk '{print $1}')
         ACE_REL_FILE=$(printf '%s\n' "$ACE_MLINE" | awk '{$1=""; sub(/^[ \t]+/, ""); print}')
+        if [ "$RINKHALS_DIR_PRESENT" = "0" ] && is_rinkhals_sys_rel "$ACE_REL_FILE"; then
+            continue
+        fi
         if [ ! -f "$BASELINE_DIR/files/$ACE_REL_FILE" ]; then
             abort_uninstall "ACE sürücü orijinal yedeği eksik ($BASELINE_DIR/files/$ACE_REL_FILE) — hiçbir dosyaya dokunulmadı."
         fi
@@ -606,7 +706,7 @@ else
 
     for VKLIP in \
         "$USER_APPS_DIR/vanilla-klipper" \
-        "$RINKHALS_CURRENT/home/rinkhals/apps/vanilla-klipper"; do
+        ${RINKHALS_CURRENT:+"$RINKHALS_CURRENT/home/rinkhals/apps/vanilla-klipper"}; do
         if [ -f "$VKLIP/klippy/extras/leviq3.py" ]; then
             rm -f "$VKLIP/klippy/extras/leviq3.py" || abort_uninstall "leviq3.py silinemedi: $VKLIP/klippy/extras/leviq3.py"
             log_msg "Kaldırıldı: $VKLIP/klippy/extras/leviq3.py"
@@ -625,11 +725,29 @@ rm -f "$CONFIG_DIR/leviq3_state.json" "$CONFIG_DIR/leviq3_state.json.tmp" "$CONF
 rm -rf "$RINKHALS_HOME/open-kobra" || abort_uninstall "open-kobra kalıcı dizini silinemedi."
 rm -f "$VERSION_MARKER" || abort_uninstall "Sürüm işaret dosyası silinemedi."
 
-# Remove boot rescue hook and /useremain/open-kobra/rescue (only our files)
+# Clear stale one-shot Rinkhals installer reboot marker if present; leave user's
+# .disable-rinkhals flags (internal and USB) untouched because uninstalling
+# open-kobra does not uninstall Rinkhals and must respect stock-mode intent.
+if [ -f "$RINKHALS_DIR/.reboot-marker" ] && [ ! -L "$RINKHALS_DIR/.reboot-marker" ]; then
+    if rm -f "$RINKHALS_DIR/.reboot-marker" 2>/dev/null; then
+        log_msg "Kalıntı .reboot-marker temizlendi: $RINKHALS_DIR/.reboot-marker"
+    else
+        log_msg "UYARI: .reboot-marker silinemedi."
+    fi
+fi
+
+# Remove boot rescue hook, /useremain/open-kobra/rescue, and any interrupted bundle staging
 strip_rescue_hook_block "$STOCK_START_SH" || abort_uninstall "start.sh içinden kurtarma bloğu temizlenemedi."
 rm -rf "$ROOT/useremain/open-kobra/rescue" || abort_uninstall "Kurtarma dizini silinemedi: $ROOT/useremain/open-kobra/rescue"
 [ ! -e "$ROOT/useremain/open-kobra/rescue" ] || abort_uninstall "Kurtarma dizini silindikten sonra hala duruyor: $ROOT/useremain/open-kobra/rescue"
 rmdir "$ROOT/useremain/open-kobra" 2>/dev/null || true
+if [ -d "$ROOT/useremain/open-kobra-bundle" ] && [ ! -L "$ROOT/useremain/open-kobra-bundle" ]; then
+    if rm -rf "$ROOT/useremain/open-kobra-bundle" 2>/dev/null; then
+        log_msg "Yarım paket dizini temizlendi: $ROOT/useremain/open-kobra-bundle"
+    else
+        log_msg "UYARI: Yarım paket dizini silinemedi: $ROOT/useremain/open-kobra-bundle"
+    fi
+fi
 
 # 6. Remove Rinkhals app dirs and enable/disable/config/installing markers
 for APP_NAME in kobra-screen ace-standalone 05-open-kobra-guard; do
@@ -652,6 +770,10 @@ if [ "$HAS_VALID_BASELINE" = "1" ]; then
             abort_uninstall "Güvensiz geri yükleme hedefi reddedildi: $REL"
         fi
         if is_klipper_user_cfg_rel "$REL"; then
+            continue
+        fi
+        if [ "$RINKHALS_DIR_PRESENT" = "0" ] && is_rinkhals_sys_rel "$REL"; then
+            log_msg "Atlandı (Rinkhals dizini yok): /$REL"
             continue
         fi
         SRC="$BASELINE_DIR/files/$REL"
@@ -713,6 +835,15 @@ while IFS= read -r BAK_PATH; do
     fi
 done < "$PRUNE_PRE_LIST"
 rm -f "$PRUNE_PRE_LIST" 2>/dev/null || true
+
+# Clean internal /useremain/update.swu copy left by the stock updater to preserve eMMC space
+if [ -f "$ROOT/useremain/update.swu" ] && [ ! -L "$ROOT/useremain/update.swu" ]; then
+    if rm -f "$ROOT/useremain/update.swu" 2>/dev/null; then
+        log_msg "Dahili paket dosyası temizlendi: $ROOT/useremain/update.swu"
+    else
+        log_msg "UYARI: Dahili paket dosyası silinemedi: $ROOT/useremain/update.swu"
+    fi
+fi
 
 # Clean extracted staging folder only if exact expected /useremain/update_swu path
 EXPECTED_UPDATE_DIR="$ROOT/useremain/update_swu"

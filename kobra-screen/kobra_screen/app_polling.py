@@ -5,7 +5,7 @@ import os
 import time
 import zlib
 
-from . import prompts, tracker
+from . import prompts, tracker, usb_files
 from .app_models import (
     ACE_INFO_DEDUPE_SEC, GCODE_STORE_COUNT, MAX_CACHED_META, META_RETRY_SEC, PNG_SIGNATURE,
     POLL_OBJECTS, THUMBNAIL_SIZE,
@@ -147,6 +147,7 @@ class _AppPollingMixin:
         with self._refresh_lock:
             with self._lock:
                 need_settings = not bool(self.state.settings)
+                need_macros = self.state.macros is None  # the object list could not be read: ask again
                 self._poll_counter += 1
                 poll_idx = self._poll_counter
             try:
@@ -156,10 +157,13 @@ class _AppPollingMixin:
                 version = info.get("software_version", "")
                 hostname = info.get("hostname", "")
                 new_settings = None
+                new_macros = None
                 new_status = None
                 if klippy == "ready":
                     if need_settings:
                         new_settings = self.client.query({"configfile": ["settings"]})["configfile"]["settings"]
+                    if need_settings or need_macros:
+                        new_macros = self._read_macros()
                     new_status = self.client.query(POLL_OBJECTS)
                 with self._lock:
                     prev_conn = self._prev_connected
@@ -167,17 +171,21 @@ class _AppPollingMixin:
                     prev_pstate = self._prev_print_state
                     prev_perr = self._prev_print_error
                     self.state.klippy = klippy
+                    self.cal_note_klippy(klippy == "ready")
                     self.state.klippy_message = klippy_message
                     self.state.version = version
                     self.state.hostname = hostname
                     if klippy == "ready":
                         if new_settings is not None:
                             self.state.settings = new_settings
+                        if need_settings or need_macros:
+                            self.state.macros = new_macros
                         if new_status is not None:
                             self.state.status = new_status
                         self._limits_rollback = None
                     else:
                         self.state.settings = {}
+                        self.state.macros = frozenset()
                         if self._limits_rollback is not None and not self._rolling_back:
                             prev_content, deadline = self._limits_rollback
                             if klippy == "error" or time.monotonic() >= deadline:
@@ -268,7 +276,9 @@ class _AppPollingMixin:
                 with self._lock:
                     prev_conn = self._prev_connected
                     self.state.connected = False
+                    self.cal_note_klippy(False, connected=False)
                     self.state.settings = {}
+                    self.state.macros = frozenset()
                     self.state.klippy_message = str(exc)
                     self._prev_connected = False
                     if prev_conn is not False:
@@ -343,6 +353,20 @@ class _AppPollingMixin:
         if self.display_asleep and self.should_inhibit_sleep():
             self.wake_display()
 
+    def _read_macros(self):
+        """Upper-case names of the printer's gcode_macro objects (frozenset).  None when Moonraker could not list
+        them: the poll asks again, so one failed request never leaves the calibration entry passive for good."""
+        list_objects = getattr(self.client, "objects_list", None)
+        if not callable(list_objects):
+            return frozenset()
+        try:
+            names = list_objects()
+        except MoonrakerError:
+            return None
+        return frozenset(
+            str(name).split(None, 1)[1].strip().upper() for name in names
+            if str(name).lower().startswith("gcode_macro ") and len(str(name).split(None, 1)) == 2)
+
     def _sync_temperature_store(self):
         self._last_temp_store_poll = self._clock()
         try:
@@ -408,6 +432,9 @@ class _AppPollingMixin:
         entries = (res or {}).get("gcode_store") if isinstance(res, dict) else None
         if not isinstance(entries, list):
             return []
+        if not self._cal_recovery_checked and self.state.status:
+            self._cal_recovery_checked = True
+            self.cal_recover(entries)
         new_errs = []
         new_infos = []
         new_auto_maps = []
@@ -429,6 +456,8 @@ class _AppPollingMixin:
                 item_type = item.get("type")
                 msg = str(item.get("message") or "").strip()
                 item_ts = float(item.get("time") or 0.0)
+                if self.cal.busy:
+                    self.cal_feed(item_type, msg, item_ts)
                 if item_type in ("command", "response") and self.print_tracker.active and item_ts > 0.0:
                     if item_ts >= self.print_tracker.session_start_wall - 1.0 and item_ts > self._last_status_tool_wall:
                         tc_key = (round(item_ts, 3), msg)
@@ -661,6 +690,184 @@ class _AppPollingMixin:
                 self.dirty = True
         except MoonrakerError as exc:
             self.notify(self.tr_error(str(exc)))
+
+    def delete_file(self, path):
+        """Delete a G-code file from Moonraker's gcodes storage."""
+        if not self.state.connected:
+            self.notify(self.tr("Bağlantı yok"))
+            return False
+        if self.printing and self.get("print_stats", "filename", "") == path:
+            self.notify(self.tr("Yazdırılan dosya silinemez"))
+            return False
+
+        def work():
+            self.client.delete_file(path)
+            with self._lock:
+                old_meta = self.meta.pop(path, None) or {}
+                thumb = old_meta.get("thumbnail")
+                if thumb and os.path.exists(thumb):
+                    try:
+                        os.remove(thumb)
+                    except OSError:
+                        pass
+                self._meta_failed.pop(path, None)
+                if self.print_tool_overrides_path == path:
+                    self.print_tool_overrides, self.print_tool_overrides_path = {}, None
+                self.state.files = [f for f in (self.state.files or ()) if f.get("path") != path]
+                if self.pages and self.pages[-1] == ("file", path):
+                    self.pages.pop()
+                self.dirty = True
+            try:
+                files = self.client.files()
+                sorted_files = sorted(files, key=lambda f: f.get("modified", 0), reverse=True)
+                with self._lock:
+                    self.state.files = sorted_files
+                    self.dirty = True
+            except MoonrakerError:
+                pass
+
+        self.do(work, self.tr("Dosya silindi"))
+        return True
+
+    def refresh_usb_files(self):
+        """Detect mounted USB drive (/mnt/udisk) and scan G-code files safely."""
+        with self._lock:
+            self.usb_scanning = True
+            self.dirty = True
+        mount = None
+        items = []
+        try:
+            mount = usb_files.detect_usb_mount(usb_root=self.usb_root)
+            items = usb_files.list_usb_files(mount) if mount else []
+        finally:
+            with self._lock:
+                self.usb_mount = mount
+                self.usb_files = items
+                self.usb_scanning = False
+                self.dirty = True
+        return items
+
+    def copy_usb_file(self, rel_path, start_print=False):
+        """Stream-copy a USB G-code file to Moonraker gcodes storage, optionally starting the print."""
+        if not self.state.connected:
+            self.notify(self.tr("Bağlantı yok"))
+            return False
+        if start_print:
+            if getattr(self, "extrusion_lock", False):
+                self.notify(self.tr("Ekstrüzyon kilidi açık"))
+                return False
+            if self.heating_lock:
+                self.notify(self.tr("Isıtma kilidi açık"))
+                return False
+            if not self.idle:
+                self.notify(self.tr("Klipper hazır değil"))
+                return False
+        with self._lock:
+            if self.usb_copying:
+                return False
+            mount = self.usb_mount
+        if not mount:
+            mount = usb_files.detect_usb_mount(usb_root=self.usb_root)
+        src_path = usb_files.resolve_usb_file(mount, rel_path) if mount else None
+        if not src_path:
+            self.notify(self.tr("USB dosyası bulunamadı"))
+            self.run_async(self.refresh_usb_files)
+            return False
+        dest_name = usb_files.safe_upload_name(rel_path)
+        if self.printing and self.get("print_stats", "filename", "") == dest_name:
+            self.notify(self.tr("Yazdırılan dosyanın üzerine yazılamaz"))
+            return False
+
+        with self._lock:
+            self.usb_copying = True
+            self.busy += 1
+            self.dirty = True
+            bed_mesh, home_z = bool(self.print_bed_mesh), bool(self.print_home_z)
+
+        def work():
+            try:
+                res = self.client.upload_gcode_file(dest_name, src_path)
+                item = res.get("item") if isinstance(res, dict) else None
+                uploaded_path = (item.get("path") if isinstance(item, dict) else None) or dest_name
+                with self._lock:
+                    self.meta.pop(uploaded_path, None)
+                    self._meta_failed.pop(uploaded_path, None)
+                    if self.print_tool_overrides_path in (uploaded_path, dest_name):
+                        self.print_tool_overrides, self.print_tool_overrides_path = {}, None
+                    self.dirty = True
+                try:
+                    files = self.client.files()
+                    sorted_files = sorted(files, key=lambda f: f.get("modified", 0), reverse=True)
+                    with self._lock:
+                        self.state.files = sorted_files
+                        self.dirty = True
+                except MoonrakerError:
+                    pass
+                if start_print:
+                    # Re-sync live status and re-check locks/idle after the (potentially long) upload
+                    # so we never bypass a newly toggled lock or disrupt a print started elsewhere.
+                    self.refresh()
+                    block_reason = None
+                    if getattr(self, "extrusion_lock", False):
+                        block_reason = self.tr("Ekstrüzyon kilidi açık")
+                    elif self.heating_lock:
+                        block_reason = self.tr("Isıtma kilidi açık")
+                    elif not self.ready:
+                        block_reason = self.tr("Klipper hazır değil")
+                    elif not self.idle:
+                        block_reason = self.tr("Yazıcı meşgul")
+                    if block_reason is not None:
+                        self.notify(self.tr("Yazıcıya kopyalandı, baskı başlatılamadı: %s") % block_reason, 5)
+                        return
+                    uploaded_meta = None
+                    try:
+                        raw_meta = self.client.metadata(uploaded_path)
+                        if isinstance(raw_meta, dict):
+                            uploaded_meta = dict(raw_meta)
+                            with self._lock:
+                                self.meta[uploaded_path] = uploaded_meta
+                    except MoonrakerError:
+                        uploaded_meta = None
+                    warn_info = self.check_print_filament_warning(uploaded_path, meta=uploaded_meta)
+                    if warn_info is not None:
+                        sp = warn_info["spool"]
+                        msg = self.tr(
+                            "Tahmini filament (%.0f g / %.1f m) kalan miktardan (%.0f g / %.1f m) fazla. Başlatılsın mı?"
+                        ) % (warn_info["needed_g"], warn_info["needed_m"], sp["remaining_g"], sp["remaining_m"])
+
+                        def confirm_start(p=uploaded_path, bm=bed_mesh, hz=home_z):
+                            if not self.idle:
+                                self.notify(self.tr("Yazıcı meşgul") if self.ready else self.tr("Klipper hazır değil"))
+                                return
+                            with self._lock:
+                                self.print_bed_mesh = bm
+                                self.print_home_z = hz
+                            self.start_print(p)
+
+                        self.confirm(msg, confirm_start, "danger")
+                        return
+                    plan = self.print_tool_plan(uploaded_path, meta=uploaded_meta) if uploaded_meta is not None else None
+                    self._launch_print(uploaded_path, bed_mesh, home_z, plan)
+                    with self._lock:
+                        self.pages = []
+                        self.tab = "home"
+                        self.print_bed_mesh = self.print_home_z = True
+                        self.print_tool_overrides, self.print_tool_overrides_path = {}, None
+                        self.dirty = True
+                    self.refresh()
+                    self.notify(self.tr("Baskı başlatıldı"), 3, "active")
+                else:
+                    self.notify(self.tr("Yazıcıya kopyalandı: %s") % uploaded_path, 4, "active")
+            except MoonrakerError as exc:
+                self.notify(self.tr_error(str(exc)))
+            finally:
+                with self._lock:
+                    self.usb_copying = False
+                    self.busy = max(0, self.busy - 1)
+                    self.dirty = True
+
+        self.run_async(work)
+        return True
 
     def refresh_history(self):
         try:

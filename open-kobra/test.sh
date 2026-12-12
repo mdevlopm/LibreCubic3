@@ -943,11 +943,15 @@ fi
 USLEEP_N=$(wc -l < "$WORK/usleep.log" | tr -d ' ')
 [ "$USLEEP_N" -ge 5 ] || fail "beep_error çağrıları arasında bekleme (usleep) yok (çağrı sayısı: $USLEEP_N)"
 
-# Successful install -> LD_LIBRARY_PATH normalized before python3 & USB update.swu removed
+# Successful install -> LD_LIBRARY_PATH normalized before python3 & USB + internal update.swu removed
 printf '{"modelId": "20024"}\n' > "$ENV_ROOT/userdata/app/gk/config/api.cfg"
+printf 'dummy-internal' > "$ENV_ROOT/useremain/update.swu"
+: > "$ENV_ROOT/useremain/rinkhals/.reboot-marker"
 : > "$WORK/py3_ld.log"
 PATH="$WORK/mock_bin:$PATH" LD_LIBRARY_PATH="/userdata/app/gk" run_swu_on_fake_root "$INSTALL_SWU" "$ENV_ROOT" >/dev/null || fail "Mock PATH ile kurulum başarısız"
 [ ! -e "$ENV_ROOT/mnt/udisk/aGVscF9zb3Nf/update.swu" ] || fail "Başarılı kurulum sonrasında USB update.swu temizlenmeliydi (B-10)"
+[ ! -e "$ENV_ROOT/useremain/update.swu" ] || fail "Başarılı kurulum sonrasında dahili /useremain/update.swu temizlenmeliydi"
+[ ! -e "$ENV_ROOT/useremain/rinkhals/.reboot-marker" ] || fail "Başarılı kurulum sonrasında .reboot-marker temizlenmeliydi"
 [ -f "$ENV_ROOT/mnt/udisk/aGVscF9zb3Nf/open-kobra-install.log" ] || fail "Kurulum USB günlüğü korunmalıydı"
 PY3_CALLS=$(wc -l < "$WORK/py3_ld.log" | tr -d ' ')
 [ "$PY3_CALLS" -ge 2 ] || fail "python3 doğrulamaları beklenen sayıda çalışmadı ($PY3_CALLS)"
@@ -958,11 +962,160 @@ while IFS= read -r LD_VAL; do
     esac
 done < "$WORK/py3_ld.log"
 
-# Successful uninstall -> USB update.swu removed
+# Successful uninstall -> cleans USB + internal update.swu, .reboot-marker, leftover bundle dir,
+# while PRESERVING user's .disable-rinkhals flags (internal and USB) so stock-mode intent is respected.
 printf 'dummy' > "$ENV_ROOT/mnt/udisk/aGVscF9zb3Nf/update.swu"
+printf 'dummy-internal' > "$ENV_ROOT/useremain/update.swu"
+mkdir -p "$ENV_ROOT/useremain/rinkhals" "$ENV_ROOT/useremain/open-kobra-bundle"
+: > "$ENV_ROOT/useremain/rinkhals/.disable-rinkhals"
+: > "$ENV_ROOT/useremain/rinkhals/.reboot-marker"
+: > "$ENV_ROOT/mnt/udisk/.disable-rinkhals"
 run_swu_on_fake_root "$UNINSTALL_SWU" "$ENV_ROOT" >/dev/null || fail "USB temizlik kaldırma testi başarısız"
 [ ! -e "$ENV_ROOT/mnt/udisk/aGVscF9zb3Nf/update.swu" ] || fail "Başarılı kaldırma sonrasında USB update.swu temizlenmeliydi (B-10)"
-pass "LD_LIBRARY_PATH, bip bekleme ve USB update.swu temizliği testleri geçti"
+[ ! -e "$ENV_ROOT/useremain/update.swu" ] || fail "Başarılı kaldırma sonrasında dahili /useremain/update.swu temizlenmeliydi"
+[ ! -e "$ENV_ROOT/useremain/rinkhals/.reboot-marker" ] || fail "Kaldırma sonrası kalıntı .reboot-marker temizlenmeliydi"
+[ ! -e "$ENV_ROOT/useremain/open-kobra-bundle" ] || fail "Kaldırma sonrası yarım open-kobra-bundle dizini temizlenmeliydi"
+[ -e "$ENV_ROOT/useremain/rinkhals/.disable-rinkhals" ] || fail "Kaldırma betiği kullanıcının dahili .disable-rinkhals bayrağını silmemeliydi"
+[ -e "$ENV_ROOT/mnt/udisk/.disable-rinkhals" ] || fail "Kaldırma betiği kullanıcının USB .disable-rinkhals bayrağını silmemeliydi"
+
+# Stock-cleanup uninstall mode: Rinkhals already removed (rinkhals-uninstall ran first),
+# uninstall SWU MUST still clean start.sh rescue block, /useremain/open-kobra/rescue, backups, bundle, and update.swu.
+STOCK_CLEAN="$WORK/stock_cleanup_root"
+make_fake_root "$STOCK_CLEAN"
+cp "$PROJECT_ROOT/rescue/manifests/K3_2.4.6.7.start.sh" "$STOCK_CLEAN/userdata/app/gk/start.sh"
+run_swu_on_fake_root "$INSTALL_SWU" "$STOCK_CLEAN" >/dev/null || fail "Stok-temizlik ön kurulumu başarısız"
+has_lit "$STOCK_CLEAN/userdata/app/gk/start.sh" "# open-kobra-rescue/begin" || fail "Stok-temizlik ön kurulumunda start.sh kurtarma bloğu eklenmedi"
+rm -rf "$STOCK_CLEAN/useremain/rinkhals" "$STOCK_CLEAN/useremain/home/rinkhals"
+mkdir -p "$STOCK_CLEAN/useremain/open-kobra-bundle"
+printf 'dummy-internal' > "$STOCK_CLEAN/useremain/update.swu"
+printf 'dummy-usb' > "$STOCK_CLEAN/mnt/udisk/aGVscF9zb3Nf/update.swu"
+run_swu_on_fake_root "$UNINSTALL_SWU" "$STOCK_CLEAN" >/dev/null || fail "Rinkhals yokken stok kalıntı temizleme modu başarısız"
+[ -f "$STOCK_CLEAN/userdata/app/gk/start.sh" ] || fail "Stok kalıntı temizliğinde start.sh silinmemeliydi"
+if has_lit "$STOCK_CLEAN/userdata/app/gk/start.sh" "# open-kobra-rescue/begin"; then
+    fail "Stok kalıntı temizliğinde start.sh kurtarma bloğu silinmedi"
+fi
+[ ! -e "$STOCK_CLEAN/useremain/open-kobra/rescue" ] || fail "Stok kalıntı temizliğinde rescue dizini silinmedi"
+[ ! -e "$STOCK_CLEAN/useremain/open-kobra-bundle" ] || fail "Stok kalıntı temizliğinde open-kobra-bundle silinmedi"
+[ ! -e "$STOCK_CLEAN/useremain/bak/open-kobra-baseline" ] || fail "Stok kalıntı temizliğinde open-kobra-baseline silinmedi"
+[ ! -e "$STOCK_CLEAN/useremain/update.swu" ] || fail "Stok kalıntı temizliğinde /useremain/update.swu silinmedi"
+[ ! -e "$STOCK_CLEAN/mnt/udisk/aGVscF9zb3Nf/update.swu" ] || fail "Stok kalıntı temizliğinde USB update.swu silinmedi"
+
+# Partial Rinkhals removal: /useremain/rinkhals deleted while persistent /useremain/home/rinkhals remains.
+# Uninstall MUST clean /useremain/home/rinkhals (include block, apps, configs), restore home baseline targets
+# (including vanilla ACE driver), strip start.sh rescue hook, and NOT recreate /useremain/rinkhals.
+PARTIAL_CLEAN="$WORK/partial_rinkhals_root"
+make_fake_root "$PARTIAL_CLEAN"
+cp "$PROJECT_ROOT/rescue/manifests/K3_2.4.6.7.start.sh" "$PARTIAL_CLEAN/userdata/app/gk/start.sh"
+mkdir -p "$PARTIAL_CLEAN/useremain/home/rinkhals/apps/vanilla-klipper/klippy/extras/ace"
+printf '# vanilla ace orig\n' > "$PARTIAL_CLEAN/useremain/home/rinkhals/apps/vanilla-klipper/klippy/extras/ace/__init__.py"
+printf '# vanilla ace_K3 orig\n' > "$PARTIAL_CLEAN/useremain/home/rinkhals/apps/vanilla-klipper/ace_K3.cfg"
+printf '# vanilla temp_ace orig\n' > "$PARTIAL_CLEAN/useremain/home/rinkhals/apps/vanilla-klipper/klippy/extras/temperature_ace.py"
+run_swu_on_fake_root "$PROJECT_ROOT/dist/install/aGVscF9zb3Nf/update.swu" "$PARTIAL_CLEAN" >/dev/null || fail "Kısmi Rinkhals ön kurulumu başarısız"
+has_lit "$PARTIAL_CLEAN/useremain/home/rinkhals/printer_data/config/printer.klipper.cfg" "# open-kobra/begin" || fail "Kısmi Rinkhals ön kurulumunda include eklenmedi"
+printf '\n[gcode_macro KEEP_USER_PARTIAL]\ngcode: M117 OK\n' >> "$PARTIAL_CLEAN/useremain/home/rinkhals/printer_data/config/printer.klipper.cfg"
+# Simulate user deleting only /useremain/rinkhals while preserving /useremain/home/rinkhals
+rm -rf "$PARTIAL_CLEAN/useremain/rinkhals"
+run_swu_on_fake_root "$UNINSTALL_SWU" "$PARTIAL_CLEAN" >/dev/null || fail "Kısmi Rinkhals kaldırması başarısız"
+[ ! -e "$PARTIAL_CLEAN/useremain/rinkhals" ] || fail "Kısmi Rinkhals kaldırmasında silinmiş /useremain/rinkhals yeniden oluşturulmamalıydı"
+if has_lit "$PARTIAL_CLEAN/useremain/home/rinkhals/printer_data/config/printer.klipper.cfg" "# open-kobra/begin"; then
+    fail "Kısmi Rinkhals kaldırmasında printer.klipper.cfg open-kobra bloğu silinmedi"
+fi
+has_lit "$PARTIAL_CLEAN/useremain/home/rinkhals/printer_data/config/printer.klipper.cfg" "KEEP_USER_PARTIAL" || fail "Kısmi Rinkhals kaldırmasında kullanıcı makrosu korunmadı"
+for GONE_P in \
+    "$PARTIAL_CLEAN/useremain/home/rinkhals/apps/kobra-screen" \
+    "$PARTIAL_CLEAN/useremain/home/rinkhals/apps/ace-standalone" \
+    "$PARTIAL_CLEAN/useremain/home/rinkhals/apps/05-open-kobra-guard" \
+    "$PARTIAL_CLEAN/useremain/home/rinkhals/printer_data/config/leviq3.cfg" \
+    "$PARTIAL_CLEAN/useremain/home/rinkhals/printer_data/config/open_kobra_homing.cfg" \
+    "$PARTIAL_CLEAN/useremain/home/rinkhals/.open-kobra-version" \
+    "$PARTIAL_CLEAN/useremain/home/rinkhals/apps/vanilla-klipper/klippy/extras/leviq3.py" \
+    "$PARTIAL_CLEAN/useremain/open-kobra/rescue" \
+    "$PARTIAL_CLEAN/useremain/bak/open-kobra-baseline"; do
+    [ ! -e "$GONE_P" ] || fail "Kısmi Rinkhals kaldırmasında kalıntı kaldı: $GONE_P"
+done
+if has_lit "$PARTIAL_CLEAN/userdata/app/gk/start.sh" "# open-kobra-rescue/begin"; then
+    fail "Kısmi Rinkhals kaldırmasında start.sh kurtarma bloğu silinmedi"
+fi
+has_lit "$PARTIAL_CLEAN/useremain/home/rinkhals/apps/vanilla-klipper/klippy/extras/ace/__init__.py" "# vanilla ace orig" \
+    || fail "Kısmi Rinkhals kaldırmasında orijinal vanilla ACE sürücüsü geri yüklenmedi"
+pass "LD_LIBRARY_PATH, bip bekleme, dahili/USB paket, stok kalıntı ve kısmi Rinkhals temizliği testleri geçti"
+
+# README must explain stock return, FAT32+MBR, .reboot-marker / update.swu cleanup, Rinkhals reinstall, and 65-rinkhals-web partial removal.
+README_TEXT=$(cat "$PROJECT_ROOT/README.md")
+case "$README_TEXT" in
+    *'FAT32 + MBR'*'.reboot-marker'*'/useremain/update.swu'*|*'FAT32 + MBR'*'/useremain/update.swu'*'.reboot-marker'*) ;;
+    *) fail "README stok dönüş ve Rinkhals yeniden kurulum bölümünde FAT32 + MBR, .reboot-marker ve /useremain/update.swu anlatılmalı" ;;
+esac
+case "$README_TEXT" in
+    *'65-rinkhals-web'*'kısmi kaldırma'*|*'kısmi kaldırma'*'65-rinkhals-web'*|*'65-rinkhals-web'*'partial removal'*) ;;
+    *) fail "README içinde 65-rinkhals-web web panelinden kısmi kaldırma uyarısı yer almalı" ;;
+esac
+pass "README stok dönüş, Rinkhals yeniden kurulum ve 65-rinkhals-web kısmi kaldırma notları doğrulandı"
+
+# Rinkhals 20261203_01 contract checks: bundle pin, app.json depends & topological start order, no set -u in app.sh
+python3 - "$PROJECT_ROOT" "$WORK/unpack_install/update_swu/apps" <<'PY' || fail "Rinkhals 20261203_01 sözleşme denetimi başarısız"
+import json, os, re, sys
+
+proj, apps_dir = sys.argv[1], sys.argv[2]
+
+with open(os.path.join(proj, "build_bundle.sh"), encoding="utf-8") as fh:
+    bb = fh.read()
+assert "rinkhals-community/Rinkhals/releases/download/20261203_01/update-k2p-k3.swu" in bb, \
+    "build_bundle.sh 20261203_01 URL hedeflemeli"
+m_sha = re.search(r"^RINKHALS_SHA256=([0-9a-f]{64})$", bb, re.M)
+assert m_sha, "build_bundle.sh geçerli 64 haneli RINKHALS_SHA256 içermeli"
+assert m_sha.group(1) != "b4b38811f8e5909c1bb34224fd6008e36b0f29e2b5b8ea5dfd248cc38001b44c", \
+    "RINKHALS_SHA256 hâlâ eski 20261101_01 özetinde"
+
+manifests = {}
+for app_id in ("05-open-kobra-guard", "kobra-screen", "ace-standalone"):
+    p = os.path.join(apps_dir, app_id, "app.json")
+    with open(p, encoding="utf-8") as fh:
+        manifests[app_id] = json.load(fh)
+    assert manifests[app_id].get("$version") == "1", f"{app_id} $version != '1'"
+
+assert manifests["kobra-screen"].get("depends") == ["40-moonraker", "vanilla-klipper"], \
+    f"kobra-screen depends hatalı: {manifests['kobra-screen'].get('depends')!r}"
+guard_deps = manifests["05-open-kobra-guard"].get("depends") or []
+assert not any("vanilla-klipper" in d.split("|") for d in guard_deps), \
+    f"05-open-kobra-guard kesinlikle vanilla-klipper bağımlılığı almamalı: {guard_deps!r}"
+
+# Mirror Rinkhals tools.sh:list_apps_in_start_order() topological order on combined builtin + user apps
+all_apps = ["05-open-kobra-guard", "10-hostname-dns", "40-moonraker", "65-rinkhals-web",
+            "ace-standalone", "kobra-screen", "vanilla-klipper"]
+deps_map = {a: [] for a in all_apps}
+for a, m in manifests.items():
+    deps_map[a] = [alt for entry in (m.get("depends") or []) for alt in entry.split("|")]
+remaining = list(all_apps)
+ordered = []
+while remaining:
+    waiting = []
+    progress = False
+    for a in remaining:
+        if all(d not in remaining or d == a for d in deps_map[a]):
+            ordered.append(a)
+            progress = True
+        else:
+            waiting.append(a)
+    remaining = waiting
+    if not progress:
+        ordered.extend(remaining)
+        break
+assert ordered.index("05-open-kobra-guard") < ordered.index("vanilla-klipper"), ordered
+assert ordered.index("40-moonraker") < ordered.index("kobra-screen"), ordered
+assert ordered.index("vanilla-klipper") < ordered.index("kobra-screen"), ordered
+
+# No app.sh sourcing tools.sh may use `set -u` (Rinkhals tools.sh disable_app accesses $2 unguarded)
+for app_id in ("05-open-kobra-guard", "kobra-screen", "ace-standalone"):
+    sh_path = os.path.join(apps_dir, app_id, "app.sh")
+    with open(sh_path, encoding="utf-8") as fh:
+        for lineno, line in enumerate(fh, 1):
+            if line.lstrip().startswith("#"):
+                continue
+            assert not re.search(r"(^|[ \t;|&])set[ \t]+-[A-Za-z]*u", line), \
+                f"{sh_path}:{lineno} set -u kullanmamalı: {line!r}"
+PY
+pass "Rinkhals 20261203_01 sözleşme denetimleri (bundle 20261203_01, depends sırası, set -u yok) geçti"
 
 echo "16. Atomik uygulama dizini değişimi (.openkobra.old kurtarma) ve version_marker rollback (B-05) testi..."
 AT_ROOT="$WORK/atomic_app_root"
@@ -1364,7 +1517,20 @@ lines_f = render_g28(homed_axes="xyz", pos=(50.0, 50.0, 5.0), vars_override={"sk
 idx_rest = lines_f.index("RESTORE_GCODE_STATE NAME=_ok_home_idle MOVE=0")
 assert lines_f[idx_rest - 1] == "M400", f"H-07: _ok_home_idle icinde M400 olmali: {lines_f}"
 
-# 2. Verify real safe_z_home loads cleanly without conflict
+# 2. Verify T3 macro overrides merge cleanly with mainsail + printer_generic_macros + K3
+for sec_name, exp_rename in (("gcode_macro PAUSE", "BASE_PAUSE"), ("gcode_macro RESUME", "BASE_RESUME")):
+    assert cfg.has_section(sec_name), f"Eksik bolum: {sec_name}"
+    assert cfg.getsection(sec_name).get("rename_existing") == exp_rename
+res_sec = cfg.getsection("gcode_macro RESUME")
+assert res_sec.getint("variable_default_purge") == 80
+assert res_sec.getint("variable_restore_idle_timeout") == 0  # inherited from mainsail.cfg
+assert cfg.getsection("gcode_macro PURGE_IN_CHUNKS").getfloat("variable_max_chunk_length") == 150.0
+assert cfg.getsection("gcode_macro G9111").getint("variable_purge_retract") == 3
+for sec in cfg.get_prefix_sections("gcode_macro "):
+    for opt in sec.get_prefix_options("variable_"):
+        ast.literal_eval(sec.get(opt))
+
+# 2b. Verify real safe_z_home loads cleanly without conflict
 szh = safe_z_home.load_config(cfg.getsection("safe_z_home"))
 assert (szh.home_x_pos, szh.home_y_pos) == (127.0, 127.0)
 assert szh.z_hop == 15.0
@@ -3160,6 +3326,1512 @@ run_swu_on_fake_root "$UNINSTALL_SWU" "$NP_USER" >/dev/null || fail "kullanıcı
 [ -f "$USER_NP_SITE/numpy/__init__.py" ] || fail "Kullanıcının numpy'su işaretsiz kaldırılmamalıydı"
 
 pass "numpy paketleme, kurulum ve kaldırma testleri geçti"
+
+echo "25b. T3 makro doğrulama (PAUSE/RESUME/FLUSH_POOP/fan, renk değişimi purge/chunk, G9111/UNDERLINE)..."
+python3 - "$PROJECT_ROOT/config/open_kobra_homing.cfg" "$PARENT_ROOT" <<'PY'
+import ast
+import configparser
+import os
+import re
+import shlex
+import sys
+
+cfg_path = sys.argv[1]
+repo_root = sys.argv[2]
+raw_text = open(cfg_path, encoding="utf-8").read()
+assert "{#" not in raw_text and "#}" not in raw_text, "Klipper cfg icinde {# #} yorum yasak!"
+
+cp = configparser.RawConfigParser(strict=False)
+cp.read(cfg_path, encoding="utf-8")
+
+# Klipper rejects duplicate section names when loading printer configuration.
+section_names = re.findall(r"^\[([^]]+)\]\s*$", raw_text, re.MULTILINE)
+duplicates = sorted({name for name in section_names if section_names.count(name) > 1})
+assert not duplicates, f"Yinelenen Klipper bolumu: {duplicates}"
+
+# Tool detection and selection must be separate macro invocations. Klipper
+# renders each macro template before executing its G-code commands, so a
+# variable set by ACE_DETECT_INITIAL_TOOL is visible in the selector's render.
+detect_body = cp.get("gcode_macro _OK_START_DETECT_TOOL", "gcode")
+assert detect_body.index("ACE_DETECT_INITIAL_TOOL") < detect_body.index("_OK_START_SELECT_TOOL"), detect_body
+assert "_OK_START_SELECT_TOOL" not in detect_body[:detect_body.index("ACE_DETECT_INITIAL_TOOL")], detect_body
+
+# Verify every macro variable is a valid Python literal, and no { ... } expr contains nested '{'
+for sec in cp.sections():
+    if sec.startswith("gcode_macro "):
+        for opt, val in cp.items(sec):
+            if opt.startswith("variable_"):
+                ast.literal_eval(val)
+        body = cp.get(sec, "gcode")
+        for tok in re.findall(r"\{%[\s\S]*?%\}|\{[\s\S]*?\}", body):
+            if not tok.startswith("{%"):
+                assert "{" not in tok[1:-1], f"Ic ice '{{' Klipper Jinja ifadesinde yasak ({sec}): {tok}"
+
+class _Undef:
+    pass
+
+_UNDEF = _Undef()
+
+class _Obj(dict):
+    def __getattr__(self, k):
+        if k in self:
+            return self[k]
+        return _UNDEF
+
+def _split_top(s, sep):
+    parts, cur, depth, q = [], [], 0, None
+    i = 0
+    while i < len(s):
+        ch = s[i]
+        if q:
+            cur.append(ch)
+            if ch == "\\" and i + 1 < len(s):
+                cur.append(s[i + 1]); i += 2; continue
+            if ch == q:
+                q = None
+        else:
+            if ch in ("'", '"'): q = ch
+            elif ch in "([{": depth += 1
+            elif ch in ")]}": depth -= 1
+            elif ch == sep and depth == 0:
+                parts.append("".join(cur).strip()); cur = []; i += 1; continue
+            cur.append(ch)
+        i += 1
+    parts.append("".join(cur).strip())
+    return parts
+
+def _split_kw(s, kw):
+    parts, cur, depth, q = [], [], 0, None
+    i = 0
+    n = len(kw)
+    while i < len(s):
+        ch = s[i]
+        if q:
+            cur.append(ch)
+            if ch == "\\" and i + 1 < len(s):
+                cur.append(s[i + 1]); i += 2; continue
+            if ch == q:
+                q = None
+        else:
+            if ch in ("'", '"'): q = ch
+            elif ch in "([{": depth += 1
+            elif ch in ")]}": depth -= 1
+            elif depth == 0 and s[i:i + n] == kw and (i == 0 or s[i - 1].isspace() or s[i - 1] in ")]}") and (i + n == len(s) or s[i + n].isspace() or s[i + n] in "([{"):
+                parts.append("".join(cur).strip()); cur = []; i += n; continue
+            cur.append(ch)
+        i += 1
+    parts.append("".join(cur).strip())
+    return parts
+
+def _lookup_path(expr, env):
+    # Resolve dotted/indexed path for "X is defined"
+    expr = expr.strip()
+    m = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)(.*)$", expr)
+    if not m or m.group(1) not in env:
+        return False
+    cur = env[m.group(1)]
+    rest = m.group(2)
+    while rest:
+        if rest.startswith("."):
+            m2 = re.match(r"^\.([A-Za-z_][A-Za-z0-9_]*)(.*)$", rest)
+            if not m2:
+                return False
+            k, rest = m2.group(1), m2.group(2)
+            if isinstance(cur, dict) and k in cur:
+                cur = cur[k]
+            else:
+                return False
+        elif rest.startswith("["):
+            end = rest.index("]")
+            key = eval(rest[1:end], {"__builtins__": {}}, env)
+            rest = rest[end + 1:]
+            if isinstance(cur, dict) and key in cur:
+                cur = cur[key]
+            else:
+                return False
+        else:
+            return False
+    return cur is not _UNDEF
+
+def _eval_expr(expr, env):
+    expr = expr.strip()
+    # Handle Python/Jinja inline conditional: A if COND else B
+    if_parts = _split_kw(expr, "if")
+    if len(if_parts) == 2:
+        else_parts = _split_kw(if_parts[1], "else")
+        if len(else_parts) == 2:
+            return _eval_expr(if_parts[0], env) if _eval_expr(else_parts[0], env) else _eval_expr(else_parts[1], env)
+
+    or_parts = _split_kw(expr, "or")
+    if len(or_parts) > 1:
+        for p in or_parts:
+            r = _eval_expr(p, env)
+            if r:
+                return r
+        return False
+
+    and_parts = _split_kw(expr, "and")
+    if len(and_parts) > 1:
+        r = True
+        for p in and_parts:
+            r = _eval_expr(p, env)
+            if not r:
+                return False
+        return r
+
+    # Handle comparison operators (lower precedence than Jinja '|' filters)
+    def _split_cmp(s):
+        depth, q = 0, None
+        i = 0
+        while i < len(s):
+            ch = s[i]
+            if q:
+                if ch == "\\" and i + 1 < len(s):
+                    i += 2; continue
+                if ch == q:
+                    q = None
+            else:
+                if ch in ("'", '"'): q = ch
+                elif ch in "([{": depth += 1
+                elif ch in ")]}": depth -= 1
+                elif depth == 0:
+                    for op in ("==", "!=", "<=", ">=", "<", ">"):
+                        if s[i:i + len(op)] == op:
+                            return s[:i].strip(), op, s[i + len(op):].strip()
+            i += 1
+        return None
+
+    cmp_split = _split_cmp(expr)
+    if cmp_split is not None:
+        lhs_s, op, rhs_s = cmp_split
+        lv, rv = _eval_expr(lhs_s, env), _eval_expr(rhs_s, env)
+        if op == "==": return lv == rv
+        if op == "!=": return lv != rv
+        if op == "<=": return lv <= rv
+        if op == ">=": return lv >= rv
+        if op == "<": return lv < rv
+        if op == ">": return lv > rv
+
+    # Handle membership operators ('not in', 'in') below '|' filter precedence
+    not_in_parts = _split_kw(expr, "not in")
+    if len(not_in_parts) == 2:
+        return _eval_expr(not_in_parts[0], env) not in _eval_expr(not_in_parts[1], env)
+    in_parts = _split_kw(expr, "in")
+    if len(in_parts) == 2:
+        return _eval_expr(in_parts[0], env) in _eval_expr(in_parts[1], env)
+
+    # Handle top-level binary '+' and '-' (lower precedence than Jinja '|' filters)
+    def _split_addsub(s):
+        terms, ops = [], []
+        cur, depth, q = [], 0, None
+        i = 0
+        while i < len(s):
+            ch = s[i]
+            if q:
+                cur.append(ch)
+                if ch == "\\" and i + 1 < len(s):
+                    cur.append(s[i + 1]); i += 2; continue
+                if ch == q:
+                    q = None
+            else:
+                if ch in ("'", '"'):
+                    q = ch
+                    cur.append(ch)
+                elif ch in "([{":
+                    depth += 1
+                    cur.append(ch)
+                elif ch in ")]}":
+                    depth -= 1
+                    cur.append(ch)
+                elif depth == 0 and ch in "+-":
+                    prev_s = "".join(cur).rstrip()
+                    is_bin = bool(prev_s) and (prev_s[-1] not in "([,=<>!+-*/%|") and not re.search(r"(?:^|\W)(?:and|or|not|in|if|else)$", prev_s)
+                    if is_bin:
+                        terms.append(prev_s)
+                        ops.append(ch)
+                        cur = []
+                        i += 1
+                        continue
+                    cur.append(ch)
+                else:
+                    cur.append(ch)
+            i += 1
+        if ops:
+            terms.append("".join(cur).strip())
+            return terms, ops
+        return None
+
+    addsub = _split_addsub(expr)
+    if addsub is not None:
+        terms, ops = addsub
+        acc = _eval_expr(terms[0], env)
+        for op, term in zip(ops, terms[1:]):
+            rv = _eval_expr(term, env)
+            acc = (acc + rv) if op == "+" else (acc - rv)
+        return acc
+
+    # Handle "X is defined"
+    def _rep_def(m):
+        return repr(_lookup_path(m.group(1), env))
+    expr_d = re.sub(r"([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*|\[[^\]]+\])*)\s+is\s+defined\b", _rep_def, expr)
+    if expr_d != expr:
+        expr = expr_d
+
+    # Resolve top-level Jinja pipe filters
+    segs = _split_top(expr, "|")
+    if len(segs) > 1:
+        base_s = segs[0].strip()
+        # Allow missing dict/attr lookup when followed by |default(...)
+        try:
+            val = _eval_expr(base_s, env)
+        except (KeyError, AttributeError):
+            val = _UNDEF
+        for flt in segs[1:]:
+            m = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)(?:\((.*)\))?$", flt)
+            assert m, f"Unsupported filter: {flt}"
+            fn, fa = m.group(1), m.group(2)
+            args = [_eval_expr(a, env) for a in _split_top(fa, ",")] if fa else []
+            if fn == "default":
+                if val is _UNDEF or val is None:
+                    val = args[0]
+            elif fn == "float":
+                val = float(val)
+            elif fn == "int":
+                try:
+                    val = int(val)
+                except (ValueError, TypeError):
+                    val = args[0] if args else 0
+            elif fn == "round":
+                val = round(float(val), int(args[0])) if args else float(round(float(val)))
+            elif fn == "string":
+                val = str(val)
+            elif fn == "lower":
+                val = str(val).lower()
+            elif fn == "trim":
+                val = str(val).strip()
+            elif fn == "abs":
+                val = abs(val)
+            elif fn == "min":
+                val = min(val)
+            elif fn == "max":
+                val = max(val)
+            elif fn == "length":
+                val = len(val)
+            elif fn == "replace":
+                if len(args) == 3:
+                    val = str(val).replace(args[0], args[1], int(args[2]))
+                else:
+                    val = str(val).replace(args[0], args[1])
+            else:
+                raise AssertionError(f"Unknown filter: {fn}")
+        return val
+
+    # Resolve innermost (...) or [...] containing '|' or 'is defined'
+    base = expr
+    while True:
+        replaced = False
+        stack = []
+        q = None
+        i = 0
+        while i < len(base):
+            ch = base[i]
+            if q:
+                if ch == "\\" and i + 1 < len(base):
+                    i += 2; continue
+                if ch == q:
+                    q = None
+            else:
+                if ch in ("'", '"'):
+                    q = ch
+                elif ch in "([":
+                    stack.append((ch, i))
+                elif ch in ")]" and stack:
+                    open_ch, st = stack.pop()
+                    inner = base[st + 1:i]
+                    needs = ("|" in inner) or ("is defined" in inner)
+                    if needs:
+                        if open_ch == "[":
+                            items = [_eval_expr(x, env) for x in _split_top(inner, ",")]
+                            rep = repr(items)
+                        else:
+                            parts = _split_top(inner, ",")
+                            if len(parts) == 1:
+                                rep = repr(_eval_expr(inner, env))
+                            else:
+                                rep = "(" + ", ".join(repr(_eval_expr(x, env)) for x in parts) + ")"
+                        base = base[:st] + rep + base[i + 1:]
+                        replaced = True
+                        break
+            i += 1
+        if not replaced:
+            break
+
+    return eval(
+        base,
+        {
+            "__builtins__": {
+                "min": min, "max": max, "abs": abs, "float": float, "int": int,
+                "str": str, "len": len, "round": round, "range": range,
+                "True": True, "False": False, "None": None,
+            }
+        },
+        env,
+    )
+
+class MacroError(Exception):
+    """What action_raise_error() raises inside Klipper (a G-code error that stops the macro)."""
+
+def _raise_macro_error(msg):
+    raise MacroError(str(msg))
+
+def render_macro(name, printer_state, params=None):
+    sec = f"gcode_macro {name}"
+    script = cp.get(sec, "gcode")
+    env = {}
+    for opt, val in cp.items(sec):
+        if opt.startswith("variable_"):
+            env[opt[len("variable_"):]] = ast.literal_eval(val)
+    if sec in printer_state and isinstance(printer_state[sec], dict):
+        env.update(printer_state[sec])
+    env["params"] = _Obj(params or {})
+    env["printer"] = printer_state
+    infos = []
+    env["action_respond_info"] = lambda msg: (infos.append(str(msg)), "")[1]
+    env["action_raise_error"] = _raise_macro_error
+
+    tokens = re.split(r"(\{%[\s\S]*?%\}|\{[\s\S]*?\})", script)
+
+    def _run_block(toks, start, env_cur):
+        out = []
+        i = start
+        while i < len(toks):
+            tok = toks[i]
+            if not tok:
+                i += 1
+                continue
+            if tok.startswith("{%") and tok.endswith("%}"):
+                stmt = tok[2:-2].strip()
+                if stmt.startswith("set "):
+                    lhs, rhs = stmt[4:].split("=", 1)
+                    env_cur[lhs.strip()] = _eval_expr(rhs.strip(), env_cur)
+                    i += 1
+                elif stmt.startswith("if "):
+                    # Collect branches up to matching endif
+                    branches = [(stmt[3:].strip(), [])]
+                    depth = 1
+                    j = i + 1
+                    while j < len(toks) and depth > 0:
+                        t2 = toks[j]
+                        if t2.startswith("{%") and t2.endswith("%}"):
+                            s2 = t2[2:-2].strip()
+                            if s2.startswith("if "):
+                                depth += 1
+                                branches[-1][1].append(t2)
+                            elif s2 == "endif":
+                                depth -= 1
+                                if depth > 0:
+                                    branches[-1][1].append(t2)
+                            elif depth == 1 and s2.startswith("elif "):
+                                branches.append((s2[5:].strip(), []))
+                            elif depth == 1 and s2 == "else":
+                                branches.append((None, []))
+                            else:
+                                branches[-1][1].append(t2)
+                        else:
+                            branches[-1][1].append(t2)
+                        j += 1
+                    assert depth == 0, f"Unclosed if in {name}"
+                    for cond_s, btoks in branches:
+                        if cond_s is None or bool(_eval_expr(cond_s, env_cur)):
+                            out.extend(_run_block(btoks, 0, env_cur))
+                            break
+                    i = j
+                elif stmt.startswith("for "):
+                    m = re.match(r"^for\s+([A-Za-z_][A-Za-z0-9_]*)\s+in\s+(.+)$", stmt)
+                    assert m, f"Bad for: {stmt}"
+                    var_name, iter_expr = m.group(1), m.group(2)
+                    body = []
+                    depth = 1
+                    j = i + 1
+                    while j < len(toks) and depth > 0:
+                        t2 = toks[j]
+                        if t2.startswith("{%") and t2.endswith("%}"):
+                            s2 = t2[2:-2].strip()
+                            if s2.startswith("for "):
+                                depth += 1
+                                body.append(t2)
+                            elif s2 == "endfor":
+                                depth -= 1
+                                if depth > 0:
+                                    body.append(t2)
+                            else:
+                                body.append(t2)
+                        else:
+                            body.append(t2)
+                        j += 1
+                    assert depth == 0, f"Unclosed for in {name}"
+                    for item in _eval_expr(iter_expr, env_cur):
+                        env_cur[var_name] = item
+                        out.extend(_run_block(body, 0, env_cur))
+                    i = j
+                else:
+                    raise AssertionError(f"Unsupported stmt in {name}: {stmt}")
+            elif tok.startswith("{") and tok.endswith("}"):
+                out.append(str(_eval_expr(tok[1:-1].strip(), env_cur)))
+                i += 1
+            else:
+                out.append(tok)
+                i += 1
+        return out
+
+    rendered = "".join(_run_block(tokens, 0, env))
+    lines = [ln.strip() for ln in rendered.splitlines() if ln.strip() and not ln.strip().startswith("#")]
+    return lines, infos
+
+_render_macro_std = render_macro
+
+def render_macro(name, printer_state, params=None):
+    try:
+        lines, infos = _render_macro_std(name, printer_state, params)
+    except MacroError as exc:
+        if JENV is not None:
+            try:
+                render_real(name, printer_state, params)
+            except MacroError as real_exc:
+                assert str(real_exc) == str(exc), f"action_raise_error iletisi farkli: {exc} / {real_exc}"
+            else:
+                raise AssertionError(f"stdlib action_raise_error verdi, gercek Jinja2 vermedi ({name}): {exc}")
+        raise
+    if JENV is not None:
+        real_lines, real_infos = render_real(name, printer_state, params)
+        assert lines == real_lines, f"stdlib ve gerçek Jinja2 çıktısı farklı ({name}):\n--- stdlib\n{lines}\n--- jinja2\n{real_lines}"
+        assert infos == real_infos, f"action_respond_info çıktısı farklı ({name}):\n{infos}\n{real_infos}"
+    return lines, infos
+
+# ---------------------------------------------------------------------------------------------
+# Real Jinja2 (the engine Klipper uses) when it is importable: every render below is cross-checked
+# against it, so the stdlib renderer above can never hide a template Klipper would render differently.
+# jinja2 is not part of a stock Python: it is taken from the interpreter, from JINJA2_SITE, or from the
+# GNOME flatpak runtime; without it the cross-check is skipped (the static checks still run).
+# ---------------------------------------------------------------------------------------------
+def _find_jinja2():
+    if os.environ.get("OK_TEST_NO_JINJA"):
+        return None
+    try:
+        import jinja2
+        return jinja2
+    except ImportError:
+        pass
+    import glob
+    cands = [d for d in os.environ.get("JINJA2_SITE", "").split(":") if d]
+    cands += sorted(glob.glob("/var/lib/flatpak/runtime/org.gnome.Platform/*/*/*/files/lib/python3*/site-packages"), reverse=True)
+    for d in cands:
+        if os.path.isdir(os.path.join(d, "jinja2")) and os.path.isdir(os.path.join(d, "markupsafe")):
+            sys.path.insert(0, d)
+            try:
+                import jinja2
+                return jinja2
+            except Exception:
+                sys.path.remove(d)
+                for mod in [m for m in sys.modules if m.split(".")[0] in ("jinja2", "markupsafe")]:
+                    del sys.modules[mod]
+    return None
+
+JINJA2 = _find_jinja2()
+# Klipper: jinja2.Environment('{%', '%}', '{', '}')   (klippy/extras/gcode_macro.py)
+JENV = JINJA2.Environment("{%", "%}", "{", "}") if JINJA2 else None
+print("   jinja2 çapraz denetimi: " + (("açık (jinja2 %s)" % JINJA2.__version__) if JINJA2 else "KAPALI (jinja2 bulunamadı; JINJA2_SITE ile verin)"))
+
+def _plain(x):
+    if isinstance(x, dict):
+        return {k: _plain(v) for k, v in x.items()}
+    if isinstance(x, (list, tuple)):
+        return [_plain(v) for v in x]
+    return x
+
+def render_real(name, printer_state, params=None):
+    sec = f"gcode_macro {name}"
+    env = {}
+    for opt, val in cp.items(sec):
+        if opt.startswith("variable_"):
+            env[opt[len("variable_"):]] = ast.literal_eval(val)
+    if sec in printer_state and isinstance(printer_state[sec], dict):
+        env.update(_plain(printer_state[sec]))
+    env["params"] = {str(k).upper(): v for k, v in (params or {}).items()}
+    env["printer"] = _plain(printer_state)
+    infos = []
+    env["action_respond_info"] = lambda msg: (infos.append(str(msg)), "")[1]
+    env["action_raise_error"] = _raise_macro_error
+    rendered = JENV.from_string(cp.get(sec, "gcode")).render(env)
+    return [ln.strip() for ln in rendered.splitlines() if ln.strip() and not ln.strip().startswith("#")], infos
+
+def make_printer(fan_speed=0.8, is_paused=0, curz=30.0, curx=120.0, cury=120.0, etemp=220.0,
+                 cur_temp=220.0, can_extrude=True, ace_on=True, tool_map=None,
+                 purged_in_resume=0, startup_purged=0, startup_toolchange=0,
+                 pre_pause_fan_pwm=204, pre_toolchange_fan=180, active_tool=0, orig_target=220,
+                 initial_tool=-1, current_index=-1, external_spool_mode=False,
+                 homed_axes="xyz", origin_z=0.0, has_leviq3=True, bed_mesh=1, home_z=1,
+                 prime_length=25, saved_fan=-1, pause_x=-1000, pause_y=-1000,
+                 detected_tool=-1, nozzle_filament=None, print_state="standby", has_resonance=True,
+                 save_pending=False, pressure_advance=0.02, pending_items=None):
+    settings = _Obj({
+        "extruder": _Obj({"min_extrude_temp": 170}),
+        "pause_resume": _Obj({"recover_velocity": 50.0}),
+        "idle_timeout": _Obj({"timeout": 600}),
+        "tmc2209 stepper_x": _Obj({"run_current": 1.5, "hold_current": 1.1}),
+        "force_move": _Obj({"enable_force_move": True}),
+        "delayed_gcode pause_nozzle_timeout": _Obj({}),
+    })
+    if has_leviq3:
+        settings["leviq3"] = _Obj({})
+    if has_resonance:
+        settings["resonance_tester"] = _Obj({})
+    p = _Obj({
+        "print_stats": _Obj({"state": print_state}),
+        "fan": _Obj({"speed": fan_speed}),
+        "pause_resume": _Obj({"is_paused": is_paused}),
+        "extruder": _Obj({"target": etemp, "temperature": cur_temp, "can_extrude": can_extrude,
+                          "pressure_advance": pressure_advance, "smooth_time": 0.04}),
+        "gcode_move": _Obj({
+            "gcode_position": _Obj({"x": curx, "y": cury, "z": curz, "e": 0.0}),
+            "homing_origin": _Obj({"x": 0.0, "y": 0.0, "z": origin_z}),
+        }),
+        "toolhead": _Obj({
+            "homed_axes": homed_axes,
+            "extruder": "extruder",
+            "position": _Obj({"x": curx, "y": cury, "z": curz, "e": 0.0}),
+            "axis_maximum": _Obj({"x": 278.5, "y": 260.0, "z": 250.0}),
+            "max_accel": 20000.0, "square_corner_velocity": 20.0,
+        }),
+        "bed_mesh": _Obj({"profile_name": "", "profiles": {"default": {}}}),
+        "configfile": _Obj({"settings": settings, "save_config_pending": save_pending,
+                                "save_config_pending_items": pending_items or {}}),
+        "gcode_macro VEL_PUSH": _Obj({}),
+        "gcode_macro VEL_POP": _Obj({}),
+        "gcode_macro logo_light_on": _Obj({}),
+        "gcode_macro nozzle_light_on": _Obj({}),
+        "gcode_macro lights_off": _Obj({}),
+        "gcode_macro PAUSE": _Obj({"nozzle_timeout_seconds": 600, "standby_nozzle_temp": 150, "retract_length": 2.0}),
+        "gcode_macro RESUME": _Obj({
+            "zhop": 10.0, "etemp": etemp, "default_purge": 80,
+            "saved_fan": saved_fan, "pause_x": pause_x, "pause_y": pause_y,
+        }),
+        "gcode_macro FLUSH_POOP": _Obj({"cool_ms": 3000, "throw_speed": 1200}),
+        "gcode_macro _OK_COOLDOWN_FAN": _Obj({"speed": 204, "seconds": 60}),
+        "gcode_macro _PAUSE_RESUME_STATE": _Obj({
+            "pause_nozzle_timeout_triggered": 0,
+            "pre_pause_temp": int(etemp),
+            "pre_pause_fan_pwm": pre_pause_fan_pwm,
+            "purged_in_resume": purged_in_resume,
+            "startup_purged": startup_purged,
+        }),
+        "gcode_macro PURGE_IN_CHUNKS": _Obj({"max_chunk_length": 150.0}),
+        "gcode_macro _ACE_DETECTED_TOOL": _Obj({"tool": detected_tool}),
+        "gcode_macro G9111": _Obj({
+            "wipe_temp": 170, "probe_temp": 140, "purge_retract": 3, "prime_length": prime_length,
+            "bed_mesh": bed_mesh, "home_z": home_z, "initial_tool": initial_tool,
+        }),
+        "gcode_macro CUT_TIP": _Obj({"cut_x": -15.0, "cut_current": 1.8, "cut_hold_current": 1.1}),
+    })
+    if ace_on:
+        p["output_pin ACE_Pro"] = _Obj({"value": 1})
+        p["gcode_macro _ACE_STATE"] = _Obj({
+            "orig_target": orig_target,
+            "startup_toolchange": startup_toolchange,
+            "active": active_tool,
+            "pre_toolchange_fan": pre_toolchange_fan,
+        })
+        p["ace"] = _Obj({
+            "tool_map": dict(tool_map or {}),
+            "current_index": current_index,
+            "external_spool_mode": external_spool_mode,
+        })
+        p["gcode_macro _ACE_DETECTED_TOOL"] = _Obj({"tool": detected_tool})
+        p["ace"]["toolhead_sensor"] = bool(nozzle_filament) if nozzle_filament is not None else (current_index >= 0)
+    if nozzle_filament is not None:
+        p["filament_switch_sensor filament_runout_nozzle"] = _Obj({"filament_detected": bool(nozzle_filament), "enabled": False})
+    return p
+
+# --- (a) PAUSE / RESUME / FLUSH_POOP / fan ---
+pause_lines, _ = render_macro("PAUSE", make_printer(fan_speed=0.8, is_paused=0, curz=30.0, curx=120.0, cury=85.0))
+assert "SET_GCODE_VARIABLE MACRO=RESUME VARIABLE=saved_fan VALUE=204" in pause_lines, pause_lines
+assert "SET_GCODE_VARIABLE MACRO=RESUME VARIABLE=pause_x VALUE=120.000" in pause_lines, pause_lines
+assert "SET_GCODE_VARIABLE MACRO=RESUME VARIABLE=pause_y VALUE=85.000" in pause_lines, pause_lines
+assert "SET_GCODE_VARIABLE MACRO=_PAUSE_RESUME_STATE VARIABLE=pre_pause_fan_pwm VALUE=204" in pause_lines, pause_lines
+assert "BASE_PAUSE" in pause_lines
+assert "M106 S0" in pause_lines
+assert "M83" in pause_lines and "G1 E-2.00 F1800" in pause_lines and "M82" not in pause_lines, pause_lines
+assert "G1 Z40.000 F1800" in pause_lines
+assert "_OK_PAUSE_PARK" in pause_lines
+
+# _OK_PAUSE_PARK moves to stock Y240 + TO_THROW_POSITION when homed, skips when unhomed
+pp_homed, _ = render_macro("_OK_PAUSE_PARK", make_printer(homed_axes="xyz"))
+assert pp_homed.index("G1 Y240 F9600") < pp_homed.index("TO_THROW_POSITION"), pp_homed
+pp_unhomed, _ = render_macro("_OK_PAUSE_PARK", make_printer(homed_axes=""))
+assert not pp_unhomed, pp_unhomed
+
+# PAUSE near Z max clamps Z safely
+pause_top, _ = render_macro("PAUSE", make_printer(curz=245.0))
+assert "G1 Z249.500 F1800" in pause_top, pause_top
+
+# RESUME: uses safe MOVE_HEAT_POS (never lowers Z), ACE RAW=1 (no double tool_map), defaults to PURGE=80,
+# passes FAN_PWM=204 and ETEMP=220, returns horizontally to pause_x/pause_y BEFORE BASE_RESUME
+res_lines, _ = render_macro("RESUME", make_printer(is_paused=1, curz=40.0, saved_fan=204, pause_x=120.0, pause_y=85.0))
+assert "MOVE_HEAT_POS" in res_lines and not any("Z2" in l for l in res_lines), res_lines
+assert "ACE_CHANGE_TOOL TOOL=0 RAW=1" in res_lines and "T0" not in res_lines, res_lines
+assert "_OK_RESUME_PURGE PURGE=80.0 EXPLICIT=0 FAN_PWM=204 ETEMP=220.0" in res_lines, res_lines
+assert res_lines.index("G1 X120.000 Y85.000 F6000") < res_lines.index("BASE_RESUME VELOCITY=50.0"), res_lines
+
+# _OK_RESUME_PURGE: purges 80mm, calls PURGE_IN_CHUNKS, exits X250, NO G1 E1, restores M106 S204
+rp_lines, _ = render_macro("_OK_RESUME_PURGE", make_printer(is_paused=1, purged_in_resume=0), {"PURGE": 80, "EXPLICIT": 0, "FAN_PWM": 204, "ETEMP": 220})
+assert "MOVE_FLUSH_POS" in rp_lines
+assert any("PURGE_IN_CHUNKS PURGELENGTH=80.0 PURGESPEED=300" in l and "RESTORE_FAN=0" in l for l in rp_lines), rp_lines
+assert not any("G1 E1" in l for l in rp_lines), f"Wipe sonrasi G1 E1 olmamali: {rp_lines}"
+assert "G1 X250 F3600" in rp_lines
+assert "M106 S204" in rp_lines
+
+# _OK_RESUME_PURGE: skips duplicate purge if ACE already purged during resume, STILL exits chute and restores fan
+rp_dup, _ = render_macro("_OK_RESUME_PURGE", make_printer(is_paused=1, purged_in_resume=1, curx=271.5), {"PURGE": 80, "EXPLICIT": 0, "FAN_PWM": 204, "ETEMP": 220})
+assert not any("PURGE_IN_CHUNKS" in l for l in rp_dup), rp_dup
+assert "G1 X250 F3600" in rp_dup
+assert "M106 S204" in rp_dup
+
+# _OK_RESUME_PURGE: skips purge on cold nozzle (probing 140C or can_extrude=False), STILL restores fan
+rp_cold, _ = render_macro("_OK_RESUME_PURGE", make_printer(is_paused=1, etemp=140.0, cur_temp=140.0, can_extrude=False, curx=271.5), {"PURGE": 80, "EXPLICIT": 0, "FAN_PWM": 204, "ETEMP": 140})
+assert not any("PURGE_IN_CHUNKS" in l for l in rp_cold), rp_cold
+assert "G1 X250 F3600" in rp_cold and "M106 S204" in rp_cold
+
+# _OK_RESUME_PURGE: PURGE=0 (endless_spool) skips purge, STILL restores fan
+rp_zero, _ = render_macro("_OK_RESUME_PURGE", make_printer(is_paused=1), {"PURGE": 0, "EXPLICIT": 1, "FAN_PWM": 153})
+assert not any("PURGE_IN_CHUNKS" in l for l in rp_zero), rp_zero
+assert "M106 S153" in rp_zero
+
+# FLUSH_POOP: M106 S255, G4 P3000, X250 F1200 slow flick, wipe pass, restores caller fan when RESTORE_FAN=1
+fp_lines, _ = render_macro("FLUSH_POOP", make_printer(fan_speed=0.6))
+assert "G28" not in fp_lines, fp_lines
+assert fp_lines.index("M106 S255") < fp_lines.index("G4 P3000") < fp_lines.index("G1 X250 F1200.0"), fp_lines
+assert "G1 X271.5 F1200" in fp_lines and "G1 X250 F3600" in fp_lines
+assert fp_lines[-1] == "M106 S153", f"FLUSH_POOP fan geri yuklemeli: {fp_lines}"
+fp_unhomed, _ = render_macro("FLUSH_POOP", make_printer(homed_axes="", fan_speed=0.6), {"SPEED": 1500, "RESTORE_FAN": 0})
+assert "G28" in fp_unhomed and "G1 X250 F1500.0" in fp_unhomed and "M106 S153" not in fp_unhomed, fp_unhomed
+
+# RESUME_NOZZLE_WIPE_SEQUENCE: double controlled wipe + clean X250 exit
+rnw, _ = render_macro("RESUME_NOZZLE_WIPE_SEQUENCE", make_printer())
+assert rnw.index("TO_THROW_POSITION SPEED=1200") < rnw.index("TO_THROW_POSITION SPEED=2000") < rnw.index("G1 X250 F3600"), rnw
+
+# MOVE_HEAT_POS + _OK_MOVE_HEAT_POS_EXEC: homes if needed, stock Z15, NEVER lowers Z below curz
+mhp_unhomed, _ = render_macro("MOVE_HEAT_POS", make_printer(homed_axes=""))
+assert mhp_unhomed == ["G28", "_OK_MOVE_HEAT_POS_EXEC"], mhp_unhomed
+mhp_low, _ = render_macro("_OK_MOVE_HEAT_POS_EXEC", make_printer(curz=2.0))
+assert "G1 Z15.000 F4800" in mhp_low and "G1 X278 F9600" in mhp_low, mhp_low
+mhp_hi, _ = render_macro("_OK_MOVE_HEAT_POS_EXEC", make_printer(curz=50.0))
+assert not any(l.startswith("G1 Z") for l in mhp_hi) and "G1 X278 F9600" in mhp_hi, mhp_hi
+
+# --- (b) PURGE_IN_CHUNKS / PURGE_AND_POOP / _ACE_POST_TOOLCHANGE / CUT_TIP ---
+# Chunk cap 150 even when ace_K3.cfg passes 250; already=60 + purge=140 -> 90 + 50
+pic1, _ = render_macro("PURGE_IN_CHUNKS", make_printer(), {"PURGELENGTH": 140, "PURGESPEED": 300, "ALREADY_PURGED": 60, "PURGE_MAX_CHUNK_LENGTH": 250, "RESTORE_FAN": 0})
+chunks1 = [l for l in pic1 if l.startswith("PURGE_AND_POOP ")]
+assert chunks1 == [
+    "PURGE_AND_POOP PURGELENGTH=90.0 PURGESPEED=300.0 RESTORE_FAN=0",
+    "PURGE_AND_POOP PURGELENGTH=50.0 PURGESPEED=300.0 RESTORE_FAN=0",
+], chunks1
+
+# Zero purge with hanging 60mm pre-load STILL flushes poop
+pic0, _ = render_macro("PURGE_IN_CHUNKS", make_printer(), {"PURGELENGTH": 0, "ALREADY_PURGED": 60, "RESTORE_FAN": 0})
+assert "FLUSH_POOP RESTORE_FAN=0" in pic0, pic0
+
+# Already >= 150 flushes first, then purges 50 in single chunk
+pic_ov, _ = render_macro("PURGE_IN_CHUNKS", make_printer(), {"PURGELENGTH": 50, "ALREADY_PURGED": 160, "RESTORE_FAN": 0})
+assert pic_ov.index("FLUSH_POOP RESTORE_FAN=0") < next(i for i, l in enumerate(pic_ov) if l.startswith("PURGE_AND_POOP ")), pic_ov
+
+# PURGE_AND_POOP: M106 S0 during extrude, G1 E-1 F1800, NO G1 E1, FLUSH_POOP
+pap, _ = render_macro("PURGE_AND_POOP", make_printer(), {"PURGELENGTH": 80, "PURGESPEED": 300, "RESTORE_FAN": 0})
+assert "M106 S0" in pap and "G1 E-1 F1800" in pap and "FLUSH_POOP RESTORE_FAN=0" in pap
+assert not any("G1 E1" in l for l in pap), pap
+
+# _ACE_POST_TOOLCHANGE: restores exact pre_toolchange_fan (even 0!), sets purged_in_resume when paused,
+# wipes cleanly, and uses MOVE=0 on purge_state when paused or startup_toolchange so nozzle is not dragged back into chute.
+apt_p, _ = render_macro("_ACE_POST_TOOLCHANGE", make_printer(is_paused=1, pre_toolchange_fan=0, fan_speed=1.0), {"PURGELENGTH": 40, "PURGESPEED": 300, "PURGED_AMOUNT": 10})
+assert "SET_GCODE_VARIABLE MACRO=_PAUSE_RESUME_STATE VARIABLE=purged_in_resume VALUE=1" in apt_p, apt_p
+assert "RESUME_NOZZLE_WIPE_SEQUENCE" in apt_p, apt_p
+assert "RESTORE_GCODE_STATE NAME=purge_state MOVE=0" in apt_p, apt_p
+assert not any("NAME=purge_state MOVE=1" in l for l in apt_p), apt_p
+assert "M106 S0" in apt_p and "M106 S255" not in apt_p, apt_p
+
+apt_startup, _ = render_macro("_ACE_POST_TOOLCHANGE", make_printer(is_paused=0, startup_toolchange=1, pre_toolchange_fan=0), {"PURGELENGTH": 40, "PURGESPEED": 300, "PURGED_AMOUNT": 10})
+assert "SET_GCODE_VARIABLE MACRO=_PAUSE_RESUME_STATE VARIABLE=startup_purged VALUE=1" in apt_startup, apt_startup
+assert "RESUME_NOZZLE_WIPE_SEQUENCE" in apt_startup, apt_startup
+assert "RESTORE_GCODE_STATE NAME=purge_state MOVE=0" in apt_startup, apt_startup
+assert not any("NAME=purge_state MOVE=1" in l for l in apt_startup), apt_startup
+
+apt_run, _ = render_macro("_ACE_POST_TOOLCHANGE", make_printer(is_paused=0, startup_toolchange=0, pre_toolchange_fan=180), {"PURGELENGTH": 0, "PURGESPEED": 300, "PURGED_AMOUNT": 60})
+assert any("PURGE_IN_CHUNKS PURGELENGTH=0.0" in l for l in apt_run), apt_run
+assert "RESUME_NOZZLE_WIPE_SEQUENCE" in apt_run and "M106 S180" in apt_run
+assert "RESTORE_GCODE_STATE NAME=purge_state MOVE=1 MOVE_SPEED=100" in apt_run, apt_run
+
+# _ACE_PREPARE_FOR_RETRACTION parks BEFORE heating, uses _OK_RETRACT_IF_HOT (M83), calls CUT_TIP
+apr, _ = render_macro("_ACE_PREPARE_FOR_RETRACTION", make_printer(cur_temp=50.0), {"PRE_CUT_RETRACT": 2, "TARGET_TEMP": 210})
+assert apr.index("_OK_PARK_PURGE") < apr.index("M109 S210") < apr.index("_OK_RETRACT_IF_HOT LENGTH=2.0 SPEED=600") < apr.index("CUT_TIP"), apr
+rih, _ = render_macro("_OK_RETRACT_IF_HOT", make_printer(), {"LENGTH": 2, "SPEED": 600})
+assert rih.index("M83") < rih.index("G1 E-2.00 F600.0"), rih
+
+# CUT_TIP homes if unhomed; _OK_CUT_TIP_EXEC uses M83 retract, stock 1.8A cut current + restore, X-15.0, never lowers Z
+cut_unhomed, _ = render_macro("CUT_TIP", make_printer(homed_axes=""))
+assert cut_unhomed == ["G28", "_OK_CUT_TIP_EXEC"], cut_unhomed
+cut, _ = render_macro("_OK_CUT_TIP_EXEC", make_printer(curz=5.0))
+assert cut.index("M83") < cut.index("G1 E-2 F300") and "M82" not in cut, cut
+assert "G1 Z15.000 F4800" in cut
+assert cut.index("SET_TMC_CURRENT STEPPER=stepper_x CURRENT=1.800 HOLDCURRENT=1.100") < cut.index("G1 X-15.0 F600") < cut.index("SET_TMC_CURRENT STEPPER=stepper_x CURRENT=1.500 HOLDCURRENT=1.100") < cut.index("MOVE_FLUSH_POS"), cut
+cut_top, _ = render_macro("_OK_CUT_TIP_EXEC", make_printer(curz=249.9))
+assert not any(l.startswith("G1 Z") for l in cut_top) and "G1 X-15.0 F600" in cut_top, cut_top
+
+# --- (c) G9111, LeviQ3 hooks, PRIME=, PRINT_END, CANCEL_PRINT & UNDERLINE ---
+# ACE_DETECT_INITIAL_TOOL must NOT have a rename_existing macro wrapper (crashes Klipper on non-ACE setups).
+assert not cp.has_section("gcode_macro ACE_DETECT_INITIAL_TOOL"), "ACE_DETECT_INITIAL_TOOL makro sarmalayicisi olmamali!"
+
+# G9111 cancels cooldown fan, resets one-shot vars, calls LEVIQ_AUTO_ZOFFSET & LEVIQ_TEMP_OFFSET, delegates tool detection
+g9_ace, _ = render_macro("G9111", make_printer(ace_on=True, tool_map={}, initial_tool=2), {"BEDTEMP": "60", "EXTRUDERTEMP": "220"})
+assert "UPDATE_DELAYED_GCODE ID=ok_cooldown_fan_off DURATION=0" in g9_ace, g9_ace
+assert "LEVIQ_AUTO_ZOFFSET" in g9_ace and "LEVIQ_TEMP_OFFSET TEMP=220.0" in g9_ace, g9_ace
+assert any(l.startswith("_OK_START_DETECT_TOOL TOOL=2 ") for l in g9_ace), g9_ace
+assert g9_ace.count("SET_GCODE_VARIABLE MACRO=G9111 VARIABLE=initial_tool VALUE=-1") >= 2, g9_ace
+assert g9_ace.count("SET_GCODE_VARIABLE MACRO=_ACE_DETECTED_TOOL VARIABLE=tool VALUE=-1") >= 2, g9_ace
+assert g9_ace.count("SET_GCODE_VARIABLE MACRO=G9111 VARIABLE=bed_mesh VALUE=1") >= 2, g9_ace
+assert g9_ace.count("SET_GCODE_VARIABLE MACRO=G9111 VARIABLE=home_z VALUE=1") >= 2, g9_ace
+assert not any("G1 E80" in l for l in g9_ace), g9_ace
+# the old 0.3.8 names are gone: Klipper cut "_OK_G9111_X" at the digits ("Unknown command")
+assert not any("_OK_G9111" in l for l in g9_ace), g9_ace
+# default chute prime is 25 mm (0.3.7 behaviour), passed on to the start chain
+assert any("_OK_START_DETECT_TOOL" in l and "PRIME=25.0" in l for l in g9_ace), g9_ace
+
+# G9111 S60 T210: T is nozzle temp (NOT tool), and PRIME==25 strips Klipper traditional '=' prefix
+g9_st, _ = render_macro("G9111", make_printer(ace_on=False, home_z=0, homed_axes="xyz"), {"S": "60", "T": "210", "PRIME": "=25"})
+assert "M104 S210.0" in g9_st and "G28 X Y" in g9_st and "G28" not in g9_st, g9_st
+assert "LEVIQ_AUTO_ZOFFSET" not in g9_st and "LEVIQ_TEMP_OFFSET TEMP=210.0" in g9_st, g9_st
+assert "_OK_START_DETECT_TOOL TOOL=-1 RETRACT=3.0 PRIME=25.0" in g9_st, g9_st
+
+g9_noace, _ = render_macro("G9111", make_printer(ace_on=False), {"BEDTEMP": "60", "EXTRUDERTEMP": "220"})
+assert any("_OK_START_DETECT_TOOL" in l for l in g9_noace), g9_noace
+assert not any("G1 E80" in l for l in g9_noace), g9_noace
+
+# PRIME=0 on the command line switches the chute prime off
+g9_p0, _ = render_macro("G9111", make_printer(ace_on=False), {"BEDTEMP": "60", "EXTRUDERTEMP": "220", "PRIME": "0"})
+assert "_OK_START_DETECT_TOOL TOOL=-1 RETRACT=3.0" in g9_p0 and not any("PRIME=" in l and "_OK_START" in l for l in g9_p0), g9_p0
+
+# Detection clears stale _ACE_DETECTED_TOOL before running ACE_DETECT_INITIAL_TOOL.
+detect_tool, _ = render_macro("_OK_START_DETECT_TOOL", make_printer(ace_on=True, tool_map={}), {"TOOL": -1, "RETRACT": 3})
+assert detect_tool.index("SET_GCODE_VARIABLE MACRO=_ACE_DETECTED_TOOL VARIABLE=tool VALUE=-1") < detect_tool.index("ACE_DETECT_INITIAL_TOOL"), detect_tool
+assert "ACE_DETECT_INITIAL_TOOL" in detect_tool and detect_tool.index("ACE_DETECT_INITIAL_TOOL") < detect_tool.index("_OK_START_SELECT_TOOL TOOL=-1 RETRACT=3.0"), detect_tool
+# a known tool (TOOL= / screen) needs no file scan
+detect_known, _ = render_macro("_OK_START_DETECT_TOOL", make_printer(ace_on=True, tool_map={}), {"TOOL": 2, "RETRACT": 3})
+assert "ACE_DETECT_INITIAL_TOOL" not in detect_known and "_OK_START_SELECT_TOOL TOOL=2 RETRACT=3.0" in detect_known, detect_known
+
+def _sel(printer, params=None):
+    p = {"TOOL": -1, "RETRACT": 3}
+    p.update(params or {})
+    lines, _ = render_macro("_OK_START_SELECT_TOOL", printer, p)
+    return lines
+
+def _tool_lines(lines):
+    return [l for l in lines if re.fullmatch(r"T\d+", l)]
+
+def _underline_calls(lines):
+    return [l for l in lines if l.startswith("_OK_START_UNDERLINE")]
+
+# 1. TOOL= beats everything; the purge line always follows the toolchange
+sel = _sel(make_printer(ace_on=True, tool_map={"2": 1}, initial_tool=3, detected_tool=1, current_index=0), {"TOOL": 2})
+assert _tool_lines(sel) == ["T2"], sel
+assert sel.index("SET_GCODE_VARIABLE MACRO=_ACE_STATE VARIABLE=startup_toolchange VALUE=1") < sel.index("T2") < sel.index("SET_GCODE_VARIABLE MACRO=_ACE_STATE VARIABLE=startup_toolchange VALUE=0") < sel.index("_OK_START_UNDERLINE RETRACT=3.0"), sel
+# 2. screen initial_tool beats the file scan
+sel = _sel(make_printer(ace_on=True, tool_map={"2": 1, "3": 2}, initial_tool=2, detected_tool=3))
+assert _tool_lines(sel) == ["T2"], sel
+# 3. file scan result is used when nothing else names a tool
+sel = _sel(make_printer(ace_on=True, tool_map={"2": 1}, detected_tool=2))
+assert _tool_lines(sel) == ["T2"] and _underline_calls(sel) == ["_OK_START_UNDERLINE RETRACT=3.0"], sel
+# PRIME is handed on to the underline step
+sel = _sel(make_printer(ace_on=True, detected_tool=2), {"PRIME": 25})
+assert _underline_calls(sel) == ["_OK_START_UNDERLINE RETRACT=3.0 PRIME=25.0"], sel
+# 4. nothing named: T0 goes through the tool map when the map is EMPTY (ACE auto map looks at the file's material and
+#    prefers the loaded tool, the driver does nothing for the same tool) or routes file tool 0 (kobra-screen MAP=0:<slot>)
+for tm_, loaded in (({}, -1), ({}, 1), ({"0": 3}, -1), ({"0": 3}, 2)):
+    sel = _sel(make_printer(ace_on=True, tool_map=tm_, current_index=loaded))
+    assert _tool_lines(sel) == ["T0"] and _underline_calls(sel) == ["_OK_START_UNDERLINE RETRACT=3.0"], (tm_, loaded, sel)
+    assert any("T0 goes through the tool map" in l for l in sel), sel
+# 5. nothing named, map filled WITHOUT file tool 0: no toolchange, keep what is loaded, warn, purge line with it
+sel = _sel(make_printer(ace_on=True, tool_map={"2": 1}, current_index=1))
+assert _tool_lines(sel) == [] and _underline_calls(sel) == ["_OK_START_UNDERLINE RETRACT=3.0"], sel
+assert any("WARNING" in l and "no T0" in l and "loaded T1" in l for l in sel), sel
+# 6. nothing named, map without T0, nothing loaded (or only unknown filament): the start is stopped, no purge line, heaters off
+for kw in ({"current_index": -1, "nozzle_filament": False}, {"current_index": -1, "nozzle_filament": True}):
+    sel = _sel(make_printer(ace_on=True, tool_map={"2": 1}, **kw))
+    assert _tool_lines(sel) == [] and not _underline_calls(sel), sel
+    assert sel.index("M104 S0") < sel.index("M140 S0") < next(i for i, l in enumerate(sel) if l.startswith("_OK_START_ABORT MSG=")), sel
+# 7. the first tool is NOT in a filled tool map (map {"2": 1}, file says T3 / explicit TOOL=3): never load the unmapped slot
+#    (wrong colour risk): keep the loaded tool with a warning, or stop when nothing is loaded
+sel = _sel(make_printer(ace_on=True, tool_map={"2": 1}, detected_tool=3, current_index=1))
+assert _tool_lines(sel) == [] and _underline_calls(sel) and any("T3 is not in the tool map" in l and "WARNING" in l for l in sel), sel
+sel = _sel(make_printer(ace_on=True, tool_map={"2": 1}, current_index=1), {"TOOL": 3})
+assert _tool_lines(sel) == [] and any("T3 is not in the tool map" in l for l in sel), sel
+sel = _sel(make_printer(ace_on=True, tool_map={"2": 1}, detected_tool=3, current_index=-1))
+assert _tool_lines(sel) == [] and not _underline_calls(sel) and any(l.startswith("_OK_START_ABORT MSG=") and "T3 is not in the tool map" in l for l in sel), sel
+assert "M104 S0" in sel and "M140 S0" in sel and "M106 S0" in sel, sel
+sel = _sel(make_printer(ace_on=True, tool_map={"2": 1}, detected_tool=3, current_index=1, nozzle_filament=False))
+assert not _underline_calls(sel) and any(l.startswith("_OK_START_ABORT") for l in sel), "ACE says T1 but the nozzle sensor is empty: nothing to print with"
+# a mapped tool is untouched by this rule
+sel = _sel(make_printer(ace_on=True, tool_map={"2": 1, "3": 2}, detected_tool=3, current_index=1))
+assert _tool_lines(sel) == ["T3"], sel
+# the abort macro really raises (that is what stops G9111)
+try:
+    render_macro("_OK_START_ABORT", make_printer(), {"MSG": "stop here"})
+    raise AssertionError("_OK_START_ABORT hata vermeli")
+except MacroError as exc:
+    assert str(exc) == "stop here"
+# 8. no ACE (or ACE unplugged = external spool): no T, no ACE state touched, purge line + prime still run
+for kw in ({"ace_on": False}, {"ace_on": True, "external_spool_mode": True, "current_index": -1}):
+    sel = _sel(make_printer(**kw), {"PRIME": 25})
+    assert _tool_lines(sel) == [] and "ACE_DETECT_INITIAL_TOOL" not in sel, (kw, sel)
+    assert not any("startup_toolchange" in l for l in sel), (kw, sel)
+    assert _underline_calls(sel) == ["_OK_START_UNDERLINE RETRACT=3.0 PRIME=25.0"], (kw, sel)
+assert not any(l.startswith("G1 E80") for l in sel), sel
+# 9. what the nozzle holds is reported (sensor vs ace_current_index)
+sel = _sel(make_printer(ace_on=True, detected_tool=2, current_index=-1, nozzle_filament=True))
+assert any("UNKNOWN filament in the nozzle" in l for l in sel) and _tool_lines(sel) == ["T2"], sel
+sel = _sel(make_printer(ace_on=True, detected_tool=2, current_index=2, nozzle_filament=True))
+assert any("nozzle holds T2" in l for l in sel), sel
+sel = _sel(make_printer(ace_on=True, detected_tool=2, current_index=2, nozzle_filament=False))
+assert any("sees no filament" in l for l in sel), sel
+sel = _sel(make_printer(ace_on=True, detected_tool=2, current_index=-1, nozzle_filament=False))
+assert any("nozzle is empty" in l for l in sel), sel
+
+# _OK_START_UNDERLINE: REPRIME=1.0 if ACE just purged (and skips explicit PRIME to prevent double purge), else REPRIME=3.0
+u_ace, _ = render_macro("_OK_START_UNDERLINE", make_printer(startup_purged=1), {"RETRACT": 3, "PRIME": 25})
+assert "UNDERLINE REPRIME=1.0" in u_ace and not any("_OK_START_POST_PRIME" in l for l in u_ace), u_ace
+assert "SET_GCODE_VARIABLE MACRO=_PAUSE_RESUME_STATE VARIABLE=startup_purged VALUE=0" in u_ace, u_ace
+u_std, _ = render_macro("_OK_START_UNDERLINE", make_printer(startup_purged=0), {"RETRACT": 3})
+assert "UNDERLINE REPRIME=3.0" in u_std and not any("_OK_START_POST_PRIME" in l for l in u_std), u_std
+u_prime, _ = render_macro("_OK_START_UNDERLINE", make_printer(startup_purged=0), {"RETRACT": 5, "PRIME": 25})
+assert u_prime.index("_OK_START_POST_PRIME PRIME=25.0") < u_prime.index("UNDERLINE REPRIME=3.0"), u_prime
+sp_prime, _ = render_macro("_OK_START_POST_PRIME", make_printer(startup_purged=0), {"PRIME": 25})
+assert sp_prime.index("MOVE_HEAT_POS") < sp_prime.index("G1 E25.0 F300") < sp_prime.index("G1 E-3 F1800") < sp_prime.index("FLUSH_POOP"), sp_prime
+sp_skip, _ = render_macro("_OK_START_POST_PRIME", make_printer(startup_purged=1), {"PRIME": 25})
+assert not any("G1 E" in l or "FLUSH_POOP" in l for l in sp_skip), sp_skip
+
+# UNDERLINE: M83 explicit, safe Z, slow chute exit if parked over chute, E3.00 + X95 E17, E-0.5, final G92 E0 AFTER RESTORE_GCODE_STATE
+ul, _ = render_macro("UNDERLINE", make_printer(curz=0.5), {"REPRIME": 3})
+assert ul.index("M83") < ul.index("G1 Z2 F1200") < ul.index("G1 X10 Y4 F9600") < ul.index("G1 Z0.28 F1200"), ul
+assert "G1 E3.00 F300" in ul and "G1 X95 E17 F500" in ul and "G1 E-0.5 F300" in ul
+last_g92_idx = len(ul) - 1 - ul[::-1].index("G92 E0")
+assert ul.index("RESTORE_GCODE_STATE NAME=_ok_underline MOVE=0") < last_g92_idx, f"G92 E0 RESTORE_GCODE_STATE sonrasinda olmali: {ul}"
+ul_chute, _ = render_macro("UNDERLINE", make_printer(curx=278.0, curz=15.0), {"REPRIME": 3})
+assert ul_chute.index("G1 X250 F1200") < ul_chute.index("G1 X10 Y4 F9600"), ul_chute
+
+# PRINT_END & CANCEL_PRINT: single cut, hot nozzle kept during cut on CANCEL_PRINT, cooldown fan active
+pe_ace, _ = render_macro("PRINT_END", make_printer(ace_on=True, curz=20.0))
+assert "_ACE_HANDLE_PRINT_END CUT_TIP=1" in pe_ace and "CUT_TIP" not in pe_ace, pe_ace
+assert pe_ace.index("MOVE_END_POS") < pe_ace.index("_OK_COOLDOWN_FAN"), pe_ace
+cp_hot, _ = render_macro("CANCEL_PRINT", make_printer(ace_on=True, cur_temp=210.0))
+assert cp_hot.index("_ACE_HANDLE_PRINT_END CUT_TIP=1") < cp_hot.index("M104 S0") < cp_hot.index("_OK_COOLDOWN_FAN"), cp_hot
+cp_cold, _ = render_macro("CANCEL_PRINT", make_printer(ace_on=True, cur_temp=100.0, can_extrude=False))
+assert cp_cold.index("M104 S0") < cp_cold.index("_ACE_HANDLE_PRINT_END CUT_TIP=0") < cp_cold.index("_OK_COOLDOWN_FAN"), cp_cold
+cf, _ = render_macro("_OK_COOLDOWN_FAN", make_printer())
+assert cf == ["M106 S204", "UPDATE_DELAYED_GCODE ID=ok_cooldown_fan_off DURATION=60"], cf
+
+# =============================================================================================
+# Klipper command-name parsing: every macro name and every command a macro body calls must come out of
+# Klipper's own G-code line parser unchanged. (0.3.8 shipped "_OK_G9111_DETECT_TOOL": the parser splits a
+# line at ([A-Z_]+)(digits), took "_OK_G9111" as the command and answered "Unknown command".)
+# klippy/gcode.py:  args_r = re.compile('([A-Z_]+|[A-Z*])');  parts = args_r.split(line.upper());
+#                   cmd = ''.join(parts[:3]).strip()      (a leading "N<number>" line number is skipped)
+# =============================================================================================
+_ARGS_R = re.compile('([A-Z_]+|[A-Z*])')
+
+def klipper_cmd(line):
+    line = line.strip()
+    cpos = line.find(';')
+    if cpos >= 0:
+        line = line[:cpos]
+    parts = _ARGS_R.split(line.upper())
+    if ''.join(parts[:2]) == 'N':
+        return ''.join(parts[3:5]).strip()
+    return ''.join(parts[:3]).strip()
+
+# the parser really cuts the 0.3.8 names (guards the test itself) and keeps real G/M/T codes and our names
+assert klipper_cmd("_OK_G9111_DETECT_TOOL TOOL=2") == "_OK_G9111", klipper_cmd("_OK_G9111_DETECT_TOOL TOOL=2")
+assert klipper_cmd("G9111 BEDTEMP=60") == "G9111" and klipper_cmd("T2") == "T2" and klipper_cmd("M104 S200") == "M104"
+assert klipper_cmd("G28.1 X") == "G28.1" and klipper_cmd("N12 G1 X5") == "G1"
+assert klipper_cmd("_OK_START_SELECT_TOOL TOOL=2") == "_OK_START_SELECT_TOOL"
+assert klipper_cmd("OK_CAL_PID_NOZZLE TEMP=250") == "OK_CAL_PID_NOZZLE"
+
+def _is_traditional(cmd):  # gcode.py is_traditional_gcode
+    try:
+        float(cmd.upper().split()[0][1:])
+        return cmd[0].isupper() and cmd[1].isdigit()
+    except Exception:
+        return False
+
+def _strip_jinja(text):
+    text = re.sub(r"\{%.*?%\}", "", text, flags=re.S)
+    return re.sub(r"\{.*?\}", "\x00", text, flags=re.S)
+
+_SKIP_DIRS = {".git", ".claude", "dist", "refs", "dump", "device_tests", "analysis", "docs", "ui-design",
+              "node_modules", "__pycache__", "secrets", "vendor", "bundle", "tools", "preview"}
+cfg_files = []
+for root, dirs, files in os.walk(repo_root):
+    dirs[:] = [d for d in dirs if d not in _SKIP_DIRS and not d.startswith(".")]
+    cfg_files += [os.path.join(root, f) for f in files if f.endswith(".cfg")]
+cfg_files.sort()
+assert any(f.endswith("open_kobra_homing.cfg") for f in cfg_files) and any(f.endswith("leviq3.cfg") for f in cfg_files), cfg_files
+
+def _klipper_parser(path, inline):
+    parser = configparser.RawConfigParser(strict=False, inline_comment_prefixes=(';', '#')) if inline else configparser.RawConfigParser(strict=False)
+    parser.read(path, encoding="utf-8")
+    return parser
+
+all_macros = {}      # upper name -> (file, section)
+bodies = []          # (file, section, option, text)
+for path in cfg_files:
+    raw = _klipper_parser(path, False)
+    kp = _klipper_parser(path, True)   # what Klipper really loads (an inline " #" / " ;" cuts the line)
+    for sec in kp.sections():
+        kind, _, name = sec.partition(" ")
+        if kind in ("gcode_macro", "delayed_gcode"):
+            alias = name.upper()
+            if kind == "gcode_macro":
+                assert alias not in all_macros, f"Makro iki kez tanımlı: {name}"
+                all_macros[alias] = (path, sec)
+            # name: parser round trip + Klipper's register_command() name rules
+            assert klipper_cmd(name) == alias, f"Klipper '{name}' makro adını '{klipper_cmd(name)}' diye keser (harften sonra rakam!): {path}"
+            if not _is_traditional(alias):
+                assert alias.replace('_', 'A').isalnum() and not alias[0].isdigit() and not alias[1:2].isdigit(), f"Klipper makro adını reddeder: {name}"
+            ren = kp.get(sec, "rename_existing", fallback=None)
+            if ren:
+                assert klipper_cmd(ren) == ren.upper(), f"rename_existing '{ren}' Klipper'da kesilir"
+        for opt, val in kp.items(sec):
+            if opt == "gcode" or opt.endswith("_gcode"):
+                bodies.append((path, sec, opt, val))
+                raw_val = raw.get(sec, opt)
+                # an inline " #..." / " ;..." comment would silently cut a macro line
+                for rl, kl in zip(raw_val.splitlines(), val.splitlines()):
+                    if rl.strip().startswith(("#", ";")):
+                        continue
+                    assert rl.rstrip() == kl.rstrip(), f"Satır içi yorum Klipper'da satırı keser ({sec}): {rl!r}"
+
+# quoted values on command lines (RESPOND MSG="..." and any other G-code line): no ';' (Klipper cuts the line there
+# -> "Malformed command") and no " #". action_respond_info("...") lives inside {...} and goes to the console untouched.
+for path, sec, opt, text in bodies:
+    for rl in _strip_jinja(text).splitlines():
+        ls = rl.strip()
+        if not ls or ls.startswith("#"):
+            continue
+        for q in re.findall(r'"([^"]*)"', ls):
+            assert ";" not in q and " #" not in q and "*" not in q, f"Tırnak içinde ';' / ' #' / '*' Klipper satırını keser ({sec}): {ls}"
+
+macro_names = set(all_macros)
+external_macros = {"_ACE_STATE"}   # defined by ace_macros_generic.cfg of the vanilla-klipper app
+checked_cmds = set()
+for path, sec, opt, text in bodies:
+    for rl in _strip_jinja(text).splitlines():
+        ls = rl.strip()
+        if not ls or ls.startswith("#") or ls.startswith("\x00"):
+            continue
+        ls = ls.split("\x00")[0].strip()   # a {expression} is dynamic text: only the literal part is checked
+        m = re.match(r"[A-Za-z0-9_.]+", ls)
+        if not m:
+            continue
+        tok = m.group(0)
+        assert klipper_cmd(tok) == tok.upper(), f"Klipper '{tok}' komutunu '{klipper_cmd(tok)}' diye keser ({sec}): {ls}"
+        cmd = klipper_cmd(ls)
+        assert cmd == tok.upper(), f"Klipper satırı '{cmd}' diye ayrıştırır, beklenen '{tok.upper()}' ({sec}): {ls}"
+        checked_cmds.add(cmd)
+        if cmd.startswith("_OK_"):
+            assert cmd in macro_names, f"Çağrılan {cmd} hiçbir cfg'de tanımlı değil ({sec}): {ls}"
+        if cmd == "SET_GCODE_VARIABLE":
+            tm = re.search(r"MACRO=(\S+)", ls, re.I)
+            if tm:
+                assert tm.group(1).upper() in macro_names | external_macros, f"SET_GCODE_VARIABLE bilinmeyen makroyu hedefler ({sec}): {ls}"
+assert "G9111" in checked_cmds or "G9111" in macro_names, checked_cmds
+assert {"T", "M104"} & checked_cmds or "M104" in checked_cmds, sorted(checked_cmds)[:20]
+
+# the five G9111 chain macros keep their names (and the screen's contract macros exist, see below)
+for need in ("G9111", "_OK_START_DETECT_TOOL", "_OK_START_SELECT_TOOL", "_OK_START_UNDERLINE", "_OK_START_POST_PRIME", "UNDERLINE"):
+    assert need in macro_names, f"{need} tanımlı değil"
+
+# real Jinja2: every template of every cfg must compile with Klipper's environment settings
+if JENV is not None:
+    for path, sec, opt, text in bodies:
+        try:
+            JENV.from_string(text)
+        except Exception as exc:
+            raise AssertionError(f"Jinja2 şablonu derlenemedi ({os.path.basename(path)} [{sec}] {opt}): {exc}")
+    print(f"   {len(bodies)} şablon gerçek Jinja2 ile derlendi, {len(checked_cmds)} farklı komut adı Klipper ayrıştırmasından geçti")
+else:
+    print(f"   {len(checked_cmds)} farklı komut adı Klipper ayrıştırmasından geçti (Jinja2 derleme atlandı)")
+
+# =============================================================================================
+# Whole G9111 start chain, executed the way Klipper does it: each macro is rendered when it is run (so it
+# sees what the earlier ones changed), SET_GCODE_VARIABLE changes state, T<n> goes to a model of the ACE
+# driver (toolchange.py: same tool -> no-op; different tool -> unload then load+purge; unknown filament
+# in the nozzle -> identify+unload first; empty nozzle -> load+purge). Every scenario lays down exactly one
+# purge line, at the end, with the right colour; the slicer's own T<n> afterwards changes nothing.
+# =============================================================================================
+_MACRO_ORIG = {sec.split(" ", 1)[1].upper(): sec.split(" ", 1)[1] for sec in cp.sections() if sec.startswith("gcode_macro ")}
+
+class _FakeAce:
+    """Model of ace-driver perform_tool_change() for the start chain (the real code is covered by ace-driver tests)."""
+    def __init__(self, current=-1, nozzle=False):
+        self.current, self.nozzle = current, nozzle
+        self.detect = -1
+        self.has_rdm = False      # the Kobra 3 has no path sensor (printer.ace.rdm_sensor is null)
+        self.auto_map = {}        # what ACE auto_tool_map picks for a file tool when the tool map is empty
+
+    def sync(self, sim):
+        if "ace" not in sim.state:
+            return
+        ace = sim.state["ace"]
+        ace["current_index"] = self.current
+        ace["toolhead_sensor"] = self.nozzle
+        if "filament_switch_sensor filament_runout_nozzle" in sim.state:
+            sim.state["filament_switch_sensor filament_runout_nozzle"]["filament_detected"] = self.nozzle
+
+    def tool(self, sim, file_tool):
+        tmap = sim.state["ace"]["tool_map"]
+        phys = int(tmap.get(str(file_tool), file_tool) if tmap else self.auto_map.get(file_tool, file_tool))
+        sim.trace.append("ACE: T%d -> T%d" % (file_tool, phys) if phys != file_tool else "ACE: T%d" % file_tool)
+        if self.current == phys and self.nozzle:
+            sim.trace.append("ACE: already loaded, nothing to unload or purge")
+            return
+        if self.current < 0 and self.nozzle:
+            sim.trace.append("ACE: unknown filament in the nozzle -> cut, retract, try the slots (feed assist first), unload")
+            self.nozzle = False
+            if not self.has_rdm:
+                # no path sensor: the slot cannot be proven, nothing is loaded and the start stops (cmd_ACE_CHANGE_TOOL: heaters off)
+                self.sync(sim)
+                sim.trace.extend(["M104 S0", "M140 S0", "M106 S0"])
+                raise MacroError("Unknown filament was pulled out of the nozzle, but the slot it came from could not be verified")
+        elif self.current >= 0 and self.current != phys and self.nozzle:
+            sim.trace.append("ACE: unload T%d (cut tip + retract)" % self.current)
+            self.nozzle = False
+        sim.trace.append("ACE: load T%d to the nozzle" % phys)
+        self.current, self.nozzle = phys, True
+        self.sync(sim)
+        sim.run_macro("_ACE_POST_TOOLCHANGE", {"PURGELENGTH": "40", "PURGESPEED": "300", "PURGED_AMOUNT": "10", "PURGE_MAX_CHUNK_LENGTH": "150"})
+
+_LEAF_MACROS = {"NOZZLE_WIPE_SEQUENCE", "G28"}   # not part of this check: recorded, not rendered
+
+class _Sim:
+    def __init__(self, state, ace):
+        self.state, self.ace, self.trace = state, ace, []
+        for name, orig in _MACRO_ORIG.items():     # every macro variable keeps its cfg default unless the test set it
+            sec = "gcode_macro " + orig
+            cur = self.state.setdefault(sec, _Obj({}))
+            for opt, val in cp.items(sec):
+                if opt.startswith("variable_") and opt[len("variable_"):] not in cur:
+                    cur[opt[len("variable_"):]] = ast.literal_eval(val)
+        ace.sync(self)
+
+    def run_macro(self, name, params=None):
+        lines, _ = render_macro(_MACRO_ORIG[name.upper()], self.state, params or {})
+        for line in lines:
+            self.exec_line(line)
+
+    def exec_line(self, line):
+        cmd = klipper_cmd(line)
+        params = {}
+        for tok in shlex.split(line.split(None, 1)[1]) if len(line.split(None, 1)) > 1 else []:
+            if "=" in tok:
+                k, v = tok.split("=", 1)
+                params[k.upper()] = v
+        if cmd == "SET_GCODE_VARIABLE":
+            sec = "gcode_macro " + _MACRO_ORIG.get(params["MACRO"].upper(), params["MACRO"])
+            try:
+                val = ast.literal_eval(params["VALUE"])
+            except (ValueError, SyntaxError):
+                val = params["VALUE"]
+            self.state.setdefault(sec, _Obj({}))[params["VARIABLE"]] = val
+        elif cmd in _MACRO_ORIG and cmd not in _LEAF_MACROS:
+            self.run_macro(cmd, params)
+        elif re.fullmatch(r"T\d+", cmd):
+            self.ace.tool(self, int(cmd[1:]))
+        elif cmd == "ACE_DETECT_INITIAL_TOOL":
+            self.state["gcode_macro _ACE_DETECTED_TOOL"]["tool"] = self.ace.detect
+            self.trace.append("ACE_DETECT_INITIAL_TOOL -> T%d" % self.ace.detect)
+        elif cmd == "RESPOND":
+            self.trace.append("echo: " + params.get("MSG", ""))
+        else:
+            sm = re.search(r"\bS([0-9.]+)", line)
+            if cmd in ("M104", "M109") and sm:
+                # the model waits for every temperature: the nozzle is at its target from now on
+                self.state["extruder"]["target"] = self.state["extruder"]["temperature"] = float(sm.group(1))
+            self.trace.append(line)
+
+def _start(ace_current=-1, nozzle=False, detect=-1, tool_map=None, ace_on=True, g9111_params=None, stops=False, auto_map=None, ace_has_rdm=False, **printer_kw):
+    state = make_printer(ace_on=ace_on, current_index=ace_current, nozzle_filament=nozzle if ace_on else None,
+                         tool_map=tool_map or {}, curz=2.0, curx=100.0, cury=100.0, **printer_kw)
+    ace = _FakeAce(ace_current, nozzle)
+    ace.detect = detect
+    ace.auto_map = auto_map or {}
+    ace.has_rdm = ace_has_rdm
+    sim = _Sim(state, ace)
+    params = {"BEDTEMP": "60", "EXTRUDERTEMP": "220"}
+    params.update(g9111_params or {})
+    sim.stopped = None
+    if stops:       # the print start must stop: G9111 raises, nothing after it runs
+        try:
+            sim.run_macro("G9111", params)
+        except MacroError as exc:
+            sim.stopped = str(exc)
+        assert sim.stopped, "baskı başlangıcı durmalıydı"
+        assert "G1 X95 E17 F500" not in sim.trace and not any("UNDERLINE" in l for l in sim.trace), "durdurulan başlangıçta purge line olmaz"
+        assert "echo: G9111 complete." not in sim.trace
+        return sim
+    sim.run_macro("G9111", params)
+    return sim
+
+def _chute_extrusions(trace):
+    return [l for l in trace if re.match(r"G1 E[0-9.]+ F", l)]
+
+def _check_purge_line(sim):
+    tr = sim.trace
+    assert tr.count("G1 X95 E17 F500") == 1, "tam bir purge line olmalı: %s" % tr
+    last_chute = max((i for i, l in enumerate(tr) if l in ("G1 X271.5 F1200",)), default=-1)
+    assert tr.index("G1 X95 E17 F500") > last_chute, "purge line, atık oluğundaki temizlikten SONRA gelmeli"
+    assert tr.index("G1 X95 E17 F500") > tr.index("LEVIQ_TEMP_OFFSET TEMP=220.0"), "purge line baskı sıcaklığında/Z-offset sonrası"
+    assert tr[-2:] == ["G92 E0", "echo: G9111 complete."] and tr.index("G1 E-0.5 F300") > tr.index("G1 X95 E17 F500"), tr[-8:]
+
+def _slicer_t0_changes_nothing(sim, file_tool=0):
+    before = list(sim.trace)
+    sim.ace.tool(sim, file_tool)
+    assert sim.trace[len(before):] == [sim.trace[len(before)], "ACE: already loaded, nothing to unload or purge"], sim.trace[len(before):]
+
+# 5a: file T0 (routed to slot 3 = T2); T2 is already in the nozzle -> no unload, no load, short prime + poop, purge line
+sa = _start(ace_current=2, nozzle=True, detect=0, tool_map={"0": 2})
+assert "ACE: T0 -> T2" in sa.trace and "ACE: already loaded, nothing to unload or purge" in sa.trace, sa.trace
+assert not any(l.startswith("ACE: load") or l.startswith("ACE: unload") for l in sa.trace), sa.trace
+assert "G1 E25.0 F300" in sa.trace and "G1 E-3 F1800" in sa.trace and sa.trace.index("G1 E25.0 F300") < sa.trace.index("G1 X95 E17 F500"), sa.trace
+assert sa.trace.count("G1 E3.00 F300") == 1, sa.trace   # purge line re-prime after the prime's E-3
+assert _chute_extrusions(sa.trace).count("G1 E25.0 F300") == 1
+_check_purge_line(sa); _slicer_t0_changes_nothing(sa)
+
+# 5b: nozzle holds T1, file wants T2 -> unload T1 (cut+retract), load T2, ACE purge + poop (NO extra prime), purge line
+sb = _start(ace_current=1, nozzle=True, detect=2)
+i_un, i_ld = sb.trace.index("ACE: unload T1 (cut tip + retract)"), sb.trace.index("ACE: load T2 to the nozzle")
+assert i_un < i_ld < sb.trace.index("G1 X95 E17 F500"), sb.trace
+assert "G1 E25.0 F300" not in sb.trace, "ACE zaten purge etti: ikinci prime olmamalı"
+# the ACE purge is the only chute extrusion: 40 mm (50 mm colour-change purge minus the 10 mm the load already pushed),
+# cooled with the part fan at 100 % and thrown (FLUSH_POOP), fan on while the poop cools
+_purged = sum(float(re.match(r"G1 E([0-9.]+) F", l).group(1)) for l in sb.trace[i_ld:] if re.match(r"G1 E[0-9.]+ F", l) and "X" not in l and not l.startswith("G1 E1.00"))
+assert abs(_purged - 40.0) < 0.01, (_purged, sb.trace[i_ld:])
+assert sb.trace.index("M106 S255", i_ld) < sb.trace.index("G1 X250 F1200.0", i_ld), sb.trace
+assert sb.state["gcode_macro _PAUSE_RESUME_STATE"]["startup_purged"] == 0, "start sonunda sıfırlanmış olmalı"
+_check_purge_line(sb); _slicer_t0_changes_nothing(sb, 2)
+
+# 5c: ace_current_index == -1 but the nozzle sensor sees filament. The Kobra 3 has NO path (RDM) sensor, so the slot the
+#     filament came from cannot be proven: the driver pulls it out, then the start STOPS (heaters off, no load, no purge line).
+sc = _start(ace_current=-1, nozzle=True, detect=2, stops=True)
+assert any("UNKNOWN filament in the nozzle" in l and "STOPS" in l for l in sc.trace), sc.trace
+assert "ACE: unknown filament in the nozzle -> cut, retract, try the slots (feed assist first), unload" in sc.trace, sc.trace
+assert not any(l.startswith("ACE: load") for l in sc.trace) and "G1 E25.0 F300" not in sc.trace, sc.trace
+assert sc.trace[-3:] == ["M104 S0", "M140 S0", "M106 S0"] and "could not be verified" in sc.stopped, sc.trace[-5:]
+assert sc.ace.current == -1 and not sc.ace.nozzle
+# the same start after the user checked the tube (state -1, nozzle empty) is case 5d and goes through
+# with a path sensor the driver can prove the tube is clear: unload, load, purge, purge line
+sc2 = _start(ace_current=-1, nozzle=True, detect=2, ace_has_rdm=True)
+assert sc2.trace.index("ACE: unknown filament in the nozzle -> cut, retract, try the slots (feed assist first), unload") < sc2.trace.index("ACE: load T2 to the nozzle") < sc2.trace.index("G1 X95 E17 F500"), sc2.trace
+_check_purge_line(sc2)
+
+# 5d: nothing recorded, nozzle empty -> load directly, ACE purge + poop, purge line
+sd = _start(ace_current=-1, nozzle=False, detect=2)
+assert not any("unload" in l or "unknown filament" in l for l in sd.trace if l.startswith("ACE:")), sd.trace
+assert "ACE: load T2 to the nozzle" in sd.trace and "G1 E25.0 F300" not in sd.trace, sd.trace
+_check_purge_line(sd)
+
+# file without any T command: screen tool map routes T0 -> T3 (nothing loaded) / keep the loaded tool when no map
+se = _start(ace_current=-1, nozzle=False, detect=-1, tool_map={"0": 3})
+assert "ACE: T0 -> T3" in se.trace and "ACE: load T3 to the nozzle" in se.trace, se.trace
+_check_purge_line(se)
+# empty map, no T in the file, T1 loaded: T0 goes to the driver, ACE auto map (it prefers the loaded tool when the material fits) keeps T1
+sf = _start(ace_current=1, nozzle=True, detect=-1, tool_map={}, auto_map={0: 1})
+assert "ACE: T0 -> T1" in sf.trace and "ACE: already loaded, nothing to unload or purge" in sf.trace, sf.trace
+assert not any(l.startswith("ACE: load") or l.startswith("ACE: unload") for l in sf.trace), sf.trace
+assert "G1 E25.0 F300" in sf.trace
+_check_purge_line(sf)
+# the same file, but the auto map picks another slot for the material: that slot is loaded (wrong filament never printed)
+sf2 = _start(ace_current=1, nozzle=True, detect=-1, tool_map={}, auto_map={0: 3})
+assert "ACE: T0 -> T3" in sf2.trace and "ACE: unload T1 (cut tip + retract)" in sf2.trace and "ACE: load T3 to the nozzle" in sf2.trace, sf2.trace
+_check_purge_line(sf2)
+# map filled without T0, file names no tool, T1 loaded: no toolchange, purge line with the loaded filament
+sf3 = _start(ace_current=1, nozzle=True, detect=-1, tool_map={"2": 1})
+assert not any(l.startswith("ACE: T") or l.startswith("ACE: load") or l.startswith("ACE: unload") for l in sf3.trace), sf3.trace
+_check_purge_line(sf3)
+# first tool not in the map, nothing loaded: stop, nothing extruded
+sf4 = _start(ace_current=-1, nozzle=False, detect=3, tool_map={"2": 1}, stops=True)
+assert "T3 is not in the tool map" in sf4.stopped and not any(re.match(r"G1 E\d", l) for l in sf4.trace), sf4.trace
+assert sf4.trace[-3:] == ["M104 S0", "M140 S0", "M106 S0"] or "M104 S0" in sf4.trace, sf4.trace[-6:]
+
+# no ACE (external spool): prime + poop, purge line, no ACE traffic at all
+sg = _start(ace_on=False, g9111_params={"PRIME": "25"})
+assert not any(l.startswith("ACE") or re.fullmatch(r"T\d+", l) for l in sg.trace), sg.trace
+assert "G1 E25.0 F300" in sg.trace and sg.trace.index("G1 E25.0 F300") < sg.trace.index("G1 X95 E17 F500"), sg.trace
+_check_purge_line(sg)
+sg0 = _start(ace_on=False, g9111_params={"PRIME": "0"})
+assert "G1 E25.0 F300" not in sg0.trace
+_check_purge_line(sg0)
+
+# ACE connected in the config but unplugged (external_spool_mode): behaves like no ACE, purge line still comes
+sh = _start(ace_on=True, ace_current=-1, nozzle=False, detect=1, external_spool_mode=True)
+assert not any(l.startswith("ACE: T") for l in sh.trace), sh.trace
+assert "G1 E25.0 F300" in sh.trace
+_check_purge_line(sh)
+
+
+# =============================================================================================
+# Calibration macros: names + parameters are the contract with the touchscreen (kobra-screen calibration.py)
+#   OK_FULL_CALIBRATION [PID_NOZZLE=0|1] [PID_BED=0|1] [ZOFFSET=0|1] [MESH=0|1] [SHAPER=0|1]
+#   OK_CAL_PID_NOZZLE, OK_CAL_PID_BED, OK_CAL_ZOFFSET, OK_CAL_MESH, OK_CAL_SHAPER, OK_CAL_FLOW
+# =============================================================================================
+for name in ("OK_FULL_CALIBRATION", "OK_CAL_PID_NOZZLE", "OK_CAL_PID_BED", "OK_CAL_ZOFFSET", "OK_CAL_MESH", "OK_CAL_SHAPER", "OK_CAL_FLOW"):
+    assert name in _MACRO_ORIG, f"{name} tanımlı değil (ekran bu makroyu çağırıyor)"
+    assert not re.search(r"[A-Za-z]\d", name), name
+
+def _cal_state(**kw):
+    st = make_printer(**kw)
+    for macro, orig in _MACRO_ORIG.items():
+        sec = "gcode_macro " + orig
+        cur = st.setdefault(sec, _Obj({}))
+        for opt, val in cp.items(sec):
+            if opt.startswith("variable_") and opt[len("variable_"):] not in cur:
+                cur[opt[len("variable_"):]] = ast.literal_eval(val)
+    return st
+
+def _cal(name, params=None, **kw):
+    return render_macro(name, _cal_state(**kw), params or {})[0]
+
+def _refused(name, params=None, text="", **kw):
+    try:
+        render_macro(name, _cal_state(**kw), params or {})
+    except MacroError as exc:
+        assert text in str(exc), (name, str(exc))
+        return
+    raise AssertionError(f"{name} reddetmeliydi: {kw} {params}")
+
+def _sim_refused(name, text, **kw):
+    """Run the macro the Klipper way (the guard is its own macro): the run must stop with an error and no heater/motion line."""
+    sim = _Sim(_cal_state(**kw), _FakeAce())
+    try:
+        sim.run_macro(name, {})
+    except MacroError as exc:
+        assert text in str(exc), (name, str(exc))
+        assert not any(re.match(r"(M10[49]|M140|G28|G1 |PID_CALIBRATE|SHAPER_CALIBRATE|BED_MESH_CALIBRATE|LEVIQ_AUTO)", l) for l in sim.trace), (name, sim.trace)
+        return
+    raise AssertionError(f"{name} reddetmeliydi: {kw}")
+
+# guard: no calibration during a print / a pause, LeviQ3 steps need [leviq3], the flow tower needs filament
+_cal("_OK_CAL_GUARD")
+for ps in ("printing", "paused"):
+    _refused("_OK_CAL_GUARD", text="a print is running", print_state=ps)
+    for name in ("OK_CAL_PID_NOZZLE", "OK_CAL_PID_BED", "OK_CAL_ZOFFSET", "OK_CAL_MESH", "OK_CAL_SHAPER", "OK_FULL_CALIBRATION"):
+        pass   # the macros call _OK_CAL_GUARD first (checked below by order), a run-time refusal stops them there
+_refused("_OK_CAL_GUARD", {"LEVIQ": 1}, "LeviQ3 is not installed", has_leviq3=False)
+_cal("_OK_CAL_GUARD", {"LEVIQ": 1})
+_refused("_OK_CAL_GUARD", {"FILAMENT": 1}, "no filament", nozzle_filament=False)
+_refused("_OK_CAL_GUARD", {"FILAMENT": 1}, "no filament")
+_cal("_OK_CAL_GUARD", {"FILAMENT": 1}, nozzle_filament=True)
+for name, extra in (("OK_CAL_PID_NOZZLE", {}), ("OK_CAL_PID_BED", {}), ("OK_CAL_ZOFFSET", {}), ("OK_CAL_MESH", {}), ("OK_CAL_SHAPER", {}), ("OK_CAL_FLOW", {}), ("OK_FULL_CALIBRATION", {})):
+    lines = _cal(name, extra, nozzle_filament=True)
+    guards = [i for i, l in enumerate(lines) if l.startswith("_OK_CAL_GUARD")]
+    assert guards and guards[0] < min([i for i, l in enumerate(lines) if re.match(r"(M10[49]|M140|G28|PID_CALIBRATE|MOVE_HEAT_POS|OK_CAL_)", l)] or [10**6]), (name, lines[:6])
+
+# nozzle PID: park over the chute, fan as asked (default off), PID_CALIBRATE, one finish step
+pn = _cal("OK_CAL_PID_NOZZLE")
+assert [l for l in pn if l.startswith(("MOVE_HEAT_POS", "M106", "PID_CALIBRATE", "_OK_CAL_FINISH", "M104", "M140"))] == ["MOVE_HEAT_POS", "M106 S0", "PID_CALIBRATE HEATER=extruder TARGET=220", "_OK_CAL_FINISH SAVE=1 KEEP_WARM=0"], pn
+pn2 = _cal("OK_CAL_PID_NOZZLE", {"TEMP": 250, "FAN": 50, "SAVE": 0, "KEEP_WARM": 1})
+assert "PID_CALIBRATE HEATER=extruder TARGET=250" in pn2 and "M106 S128" in pn2 and "_OK_CAL_FINISH SAVE=0 KEEP_WARM=1" in pn2, pn2
+_refused("OK_CAL_PID_NOZZLE", {"TEMP": 120}, "outside")
+_refused("OK_CAL_PID_NOZZLE", {"TEMP": 400}, "outside")
+# bed PID: no motion at all
+pb = _cal("OK_CAL_PID_BED", {"TEMP": 70})
+assert [l for l in pb if not l.startswith(("RESPOND", "_OK_CAL_GUARD"))] == ["PID_CALIBRATE HEATER=heater_bed TARGET=70", "_OK_CAL_FINISH SAVE=1 KEEP_WARM=0"], pb
+_refused("OK_CAL_PID_BED", {"TEMP": 150}, "outside")
+# clean nozzle helper: same order as G9111 (wipe temperature over the chute -> hot retract -> wipe -> cool to probe temp -> bed -> mesh off)
+cn = _cal("_OK_CAL_CLEAN_NOZZLE", {"BED": 60})
+order = ["M104 S170.0", "M140 S60.0", "MOVE_HEAT_POS", "TEMPERATURE_WAIT SENSOR=extruder MINIMUM=168.0", "_OK_RETRACT_IF_HOT LENGTH=3.0",
+         "NOZZLE_WIPE_SEQUENCE", "M106 S255", "M104 S140.0", "TEMPERATURE_WAIT SENSOR=extruder MAXIMUM=142.0", "M106 S0",
+         "TEMPERATURE_WAIT SENSOR=heater_bed MINIMUM=58.0", "BED_MESH_CLEAR"]
+assert [l for l in cn if l in order] == order, cn
+# Z-offset: forced LeviQ3 measurement, saved as pending, parked over the chute afterwards
+zo = _cal("OK_CAL_ZOFFSET")
+assert [l for l in zo if not l.startswith("RESPOND")] == ["_OK_CAL_GUARD LEVIQ=1", "_OK_CAL_CLEAN_NOZZLE BED=60.0", "LEVIQ_AUTO_ZOFFSET FORCE=1 IS_SAVE=1", "MOVE_HEAT_POS", "_OK_CAL_ZOFFSET_REPORT BEFORE=none", "_OK_CAL_FINISH SAVE=1 KEEP_WARM=0"], zo
+# the pending z_offset before the run is handed to the report (it is judged against it)
+zo_b = _cal("OK_CAL_ZOFFSET", pending_items={"probe_ks1": {"z_offset": "-0.037"}})
+assert "_OK_CAL_ZOFFSET_REPORT BEFORE=-0.037" in zo_b, zo_b
+def _zrep(before, items):
+    return [l for l in _cal("_OK_CAL_ZOFFSET_REPORT", {"BEFORE": before}, pending_items=items) if l.startswith("RESPOND")][0]
+assert "no new Z-offset was offered" in _zrep("none", {}) and "pending" not in _zrep("none", {}).split("offered")[0]   # LeviQ3 kept the old value ("readings disagree")
+assert "no new Z-offset was offered" in _zrep("none", {"bed_mesh default": {"x": "1"}})
+assert "new Z-offset -0.081 is pending (was -0.037)" in _zrep("-0.037", {"probe_ks1": {"z_offset": "-0.081"}})
+assert "new Z-offset -0.081 is pending (was none)" in _zrep("none", {"probe": {"z_offset": "-0.081"}})
+assert "same value as before the run" in _zrep("-0.037", {"probe_ks1": {"z_offset": "-0.037"}})
+_sim_refused("OK_CAL_ZOFFSET", "LeviQ3 is not installed", has_leviq3=False)
+# mesh: FULL mesh (never ADAPTIVE), profile 'default', clean nozzle + Z home first (or reuse the cool clean nozzle of the Z-offset step)
+me = _cal("OK_CAL_MESH")
+assert "BED_MESH_CALIBRATE PROFILE=default" in me and not any("ADAPTIVE" in l for l in me), me
+assert me.index("_OK_CAL_CLEAN_NOZZLE BED=60.0") < me.index("G28 Z") < me.index("BED_MESH_CALIBRATE PROFILE=default") < me.index("_OK_CAL_FINISH SAVE=1 KEEP_WARM=0"), me
+me_reuse = _cal("OK_CAL_MESH", {"CLEAN": 0, "SAVE": 0, "KEEP_WARM": 1}, cur_temp=140.0)
+assert "_OK_CAL_CLEAN_NOZZLE BED=60.0" not in me_reuse and "G28 Z" not in me_reuse and "BED_MESH_CLEAR" in me_reuse, me_reuse
+assert me_reuse.index("M140 S60.0") < me_reuse.index("TEMPERATURE_WAIT SENSOR=heater_bed MINIMUM=58.0") < me_reuse.index("BED_MESH_CALIBRATE PROFILE=default"), me_reuse
+me_hot = _cal("OK_CAL_MESH", {"CLEAN": 0}, cur_temp=200.0)   # a hot nozzle is never probed: it is cleaned and cooled anyway
+assert "_OK_CAL_CLEAN_NOZZLE BED=60.0" in me_hot, me_hot
+# shaper: accelerometer check BEFORE anything shakes; homes only if needed; refuses without resonance_tester
+sh = _cal("OK_CAL_SHAPER", homed_axes="xyz")
+assert "G28" not in sh and sh.index("MEASURE_AXES_NOISE") < sh.index("SHAPER_CALIBRATE") < sh.index("_OK_CAL_FINISH SAVE=1"), sh
+assert _cal("OK_CAL_SHAPER", homed_axes="").index("G28") < _cal("OK_CAL_SHAPER", homed_axes="").index("MEASURE_AXES_NOISE")
+_refused("OK_CAL_SHAPER", {}, "resonance_tester", has_resonance=False)
+# finish: ONE SAVE_CONFIG, only when something is pending and SAVE=1, heaters off before it
+fin = _cal("_OK_CAL_FINISH", {"SAVE": 1, "KEEP_WARM": 0}, save_pending=True)
+assert fin.count("SAVE_CONFIG") == 1 and fin.index("M104 S0") < fin.index("M140 S0") < fin.index("SAVE_CONFIG"), fin
+assert "SAVE_CONFIG" not in _cal("_OK_CAL_FINISH", {"SAVE": 1}, save_pending=False)
+assert "SAVE_CONFIG" not in _cal("_OK_CAL_FINISH", {"SAVE": 0}, save_pending=True)
+keep = _cal("_OK_CAL_FINISH", {"SAVE": 0, "KEEP_WARM": 1}, save_pending=True)
+assert "M104 S0" not in keep and "M140 S0" not in keep and "M106 S0" in keep, keep
+
+# full calibration: all five steps in the screen's order, never saving in between, KEEP_WARM until the end, one finish
+full = _cal("OK_FULL_CALIBRATION")
+steps = [l for l in full if l.startswith(("OK_CAL_", "_OK_CAL_FINISH"))]
+assert steps == ["OK_CAL_PID_NOZZLE TEMP=220.0 SAVE=0 KEEP_WARM=1", "OK_CAL_PID_BED TEMP=60.0 SAVE=0 KEEP_WARM=1",
+                 "OK_CAL_ZOFFSET BED=60.0 SAVE=0 KEEP_WARM=1", "OK_CAL_MESH BED=60.0 CLEAN=0 SAVE=0 KEEP_WARM=1",
+                 "OK_CAL_SHAPER SAVE=0", "_OK_CAL_FINISH SAVE=1 KEEP_WARM=0"], steps
+assert not any(l == "SAVE_CONFIG" for l in full)
+sel = _cal("OK_FULL_CALIBRATION", {"PID_NOZZLE": 0, "PID_BED": 0, "ZOFFSET": 0, "MESH": 1, "SHAPER": 0, "BED_TEMP": 80, "SAVE": 0})
+assert [l for l in sel if l.startswith(("OK_CAL_", "_OK_CAL_FINISH"))] == ["OK_CAL_MESH BED=80.0 CLEAN=1 SAVE=0 KEEP_WARM=1", "_OK_CAL_FINISH SAVE=0 KEEP_WARM=0"], sel
+none = _cal("OK_FULL_CALIBRATION", {"PID_NOZZLE": 0, "PID_BED": 0, "ZOFFSET": 0, "MESH": 0, "SHAPER": 0})
+assert not any(l.startswith(("OK_CAL_", "_OK_CAL_FINISH", "SAVE_CONFIG")) for l in none), none
+for flag in ("PID_NOZZLE", "PID_BED", "ZOFFSET", "MESH", "SHAPER"):
+    off = {f: (0 if f == flag else 1) for f in ("PID_NOZZLE", "PID_BED", "ZOFFSET", "MESH", "SHAPER")}
+    steps_off = [l.split()[0] for l in _cal("OK_FULL_CALIBRATION", off) if l.startswith("OK_CAL_")]
+    assert ("OK_CAL_" + flag) not in steps_off and len(steps_off) == 4, (flag, steps_off)
+for _name in ("OK_FULL_CALIBRATION", "OK_CAL_PID_NOZZLE", "OK_CAL_PID_BED", "OK_CAL_ZOFFSET", "OK_CAL_MESH", "OK_CAL_SHAPER", "OK_CAL_FLOW"):
+    for _ps in ("printing", "paused"):
+        _sim_refused(_name, "a print is running", print_state=_ps, nozzle_filament=True)
+
+# executed whole (Klipper way): the pending flag appears while the steps run, SAVE_CONFIG runs once, at the very end
+def _full_run(params):
+    st = _cal_state(save_pending=False)
+    sim = _Sim(st, _FakeAce())
+    orig_exec = sim.exec_line
+    def exec_line(line):
+        orig_exec(line)
+        if klipper_cmd(line) in ("PID_CALIBRATE", "LEVIQ_AUTO_ZOFFSET", "BED_MESH_CALIBRATE", "SHAPER_CALIBRATE"):
+            st["configfile"]["save_config_pending"] = True
+    sim.exec_line = exec_line
+    sim.run_macro("OK_FULL_CALIBRATION", params)
+    return sim.trace
+tr = _full_run({})
+assert tr.count("SAVE_CONFIG") == 1 and tr[-1] == "SAVE_CONFIG", tr[-6:]
+assert tr.index("M104 S0") < tr.index("SAVE_CONFIG") and tr.index("M140 S0") < tr.index("SAVE_CONFIG"), tr[-8:]
+assert [l for l in tr if l.startswith(("PID_CALIBRATE", "LEVIQ_AUTO", "BED_MESH_CALIBRATE", "SHAPER_CALIBRATE", "MEASURE_AXES"))] == [
+    "PID_CALIBRATE HEATER=extruder TARGET=220", "PID_CALIBRATE HEATER=heater_bed TARGET=60", "LEVIQ_AUTO_ZOFFSET FORCE=1 IS_SAVE=1",
+    "BED_MESH_CALIBRATE PROFILE=default", "MEASURE_AXES_NOISE", "SHAPER_CALIBRATE"], tr
+assert sum(1 for l in tr if l == "NOZZLE_WIPE_SEQUENCE") == 1, "tam kalibrasyonda nozul bir kez silinir (mesh adımı Z-offset'in temiz nozulunu kullanır)"
+assert max(i for i, l in enumerate(tr) if l.startswith("M104 S0")) < tr.index("SAVE_CONFIG")
+tr_one = _full_run({"SAVE": 0})
+assert "SAVE_CONFIG" not in tr_one
+
+# flow: a pressure advance tower, refused without filament, PA / acceleration / extruder state always put back, nothing leaks into the next print
+fl = _cal("OK_CAL_FLOW", nozzle_filament=True)
+_sim_refused("OK_CAL_FLOW", "no filament", nozzle_filament=False)
+_refused("OK_CAL_FLOW", {"HEIGHT": 5}, "outside", nozzle_filament=True)
+_refused("OK_CAL_FLOW", {"TEMP": 100}, "outside", nozzle_filament=True)
+pa = [float(re.search(r"ADVANCE=([0-9.]+)", l).group(1)) for l in fl if l.startswith("SET_PRESSURE_ADVANCE") and "SMOOTH_TIME=0.04" in l]
+assert pa[0] < 0.001 and abs(pa[-1] - 0.075 * 149 * 0.2 / 30) < 1e-6, (pa[:3], pa[-3:])   # tower values only: the old PA comes back via OK_CAL_FLOW_RESTORE
+assert pa == sorted(pa) and len(pa) == 149, len(pa)
+# K6: the old values are remembered BEFORE the first change, and put back by the restore macro (also callable after an error)
+sv = [i for i, l in enumerate(fl) if l.startswith("SET_GCODE_VARIABLE MACRO=OK_CAL_FLOW VARIABLE=saved_")]
+assert len(sv) == 5 and fl[sv[-1]].endswith("VARIABLE=saved_valid VALUE=1") and sv[-1] < fl.index("G1 Z0.2 F600") and sv[-1] < min(i for i, l in enumerate(fl) if l.startswith("SET_PRESSURE_ADVANCE")), sv
+# a tower that stopped half way (saved_valid=1) keeps the real originals: the tower's own values are never saved as "originals"
+_stuck = _cal_state(nozzle_filament=True)
+_stuck["gcode_macro OK_CAL_FLOW"]["saved_valid"] = 1
+_stuck_lines, _ = render_macro("OK_CAL_FLOW", _stuck, {})
+assert not any(l.startswith("SET_GCODE_VARIABLE MACRO=OK_CAL_FLOW VARIABLE=saved_") for l in _stuck_lines) and any("not restored" in l for l in _stuck_lines), _stuck_lines[:12]
+# LeviQ3 thermal Z offset at the tower temperature, like G9111, before the prime / first layer; skipped without LeviQ3
+assert "LEVIQ_TEMP_OFFSET TEMP=220.0" in fl and fl.index("TEMPERATURE_WAIT SENSOR=extruder MINIMUM=218.0") < fl.index("LEVIQ_TEMP_OFFSET TEMP=220.0") < fl.index("_OK_START_POST_PRIME PRIME=25"), fl[:40]
+assert not any(l.startswith("LEVIQ_TEMP_OFFSET") for l in _cal("OK_CAL_FLOW", nozzle_filament=True, has_leviq3=False))
+assert "LEVIQ_TEMP_OFFSET TEMP=245.0" in _cal("OK_CAL_FLOW", {"TEMP": 245}, nozzle_filament=True)
+assert "SET_GCODE_VARIABLE MACRO=OK_CAL_FLOW VARIABLE=saved_pa VALUE=0.0200" in fl and "SET_GCODE_VARIABLE MACRO=OK_CAL_FLOW VARIABLE=saved_accel VALUE=20000.0" in fl, fl[:60]
+assert fl.count("OK_CAL_FLOW_RESTORE") == 1 and fl.index("OK_CAL_FLOW_RESTORE") > fl.index("G1 E-1 F1800")
+_st = _cal_state()
+_st["gcode_macro OK_CAL_FLOW"].update({"saved_valid": 1, "saved_pa": 0.051, "saved_smooth": 0.04, "saved_accel": 10000.0, "saved_scv": 9.0})
+rs, _ = render_macro("OK_CAL_FLOW_RESTORE", _st, {})
+assert "SET_PRESSURE_ADVANCE ADVANCE=0.0510 SMOOTH_TIME=0.0400" in rs and "SET_VELOCITY_LIMIT ACCEL=10000 SQUARE_CORNER_VELOCITY=9.00" in rs and "M106 S0" in rs, rs
+assert "SET_GCODE_VARIABLE MACRO=OK_CAL_FLOW VARIABLE=saved_valid VALUE=0" in rs
+rs0 = _cal("OK_CAL_FLOW_RESTORE")
+assert not any(l.startswith(("SET_PRESSURE_ADVANCE", "SET_VELOCITY_LIMIT")) for l in rs0) and "M106 S0" in rs0, rs0
+# executed whole: PA / accel are back at the end, and the saved flag is cleared
+_fsim = _Sim(_cal_state(nozzle_filament=True), _FakeAce(2, True))
+_fsim.run_macro("OK_CAL_FLOW")
+_pa_last = [l for l in _fsim.trace if l.startswith("SET_PRESSURE_ADVANCE")][-1]
+assert _pa_last == "SET_PRESSURE_ADVANCE ADVANCE=0.0200 SMOOTH_TIME=0.0400", _pa_last
+assert [l for l in _fsim.trace if l.startswith("SET_VELOCITY_LIMIT")][-1] == "SET_VELOCITY_LIMIT ACCEL=20000 SQUARE_CORNER_VELOCITY=20.00"
+assert _fsim.state["gcode_macro OK_CAL_FLOW"]["saved_valid"] == 0
+zs = [float(re.match(r"G1 Z([0-9.]+) F600", l).group(1)) for l in fl if re.match(r"G1 Z[0-9.]+ F600", l)]
+assert zs[0] == 0.2 and zs[-1] == 30.0 and all(abs(b - a - 0.2) < 1e-6 for a, b in zip(zs[:-1], zs[1:])), (zs[:3], zs[-3:])
+assert fl.index("SET_VELOCITY_LIMIT ACCEL=500 SQUARE_CORNER_VELOCITY=1") < fl.index("G1 Z0.2 F600"), fl[-14:]
+assert fl.index("_OK_START_POST_PRIME PRIME=25") < fl.index("UNDERLINE REPRIME=3") < fl.index("G1 Z0.2 F600"), "prime + purge line before the tower"
+assert fl.index("TEMPERATURE_WAIT SENSOR=extruder MINIMUM=218.0") < fl.index("_OK_START_POST_PRIME PRIME=25"), "heat first, then prime"
+ex = [l for l in fl if re.match(r"G1 X\d+ Y\d+ E", l)]
+assert len(ex) == 4 * 150 and all(re.search(r"X(107|147) Y(107|147)", l) for l in ex), len(ex)   # stays inside the bed, 40 mm square
+assert fl[-1].startswith("RESPOND") and "tower done" in fl[-1] and "SET_PRESSURE_ADVANCE ADVANCE=<PA>" in fl[-1] and "PA = H x 0.00250" in fl[-1], fl[-1]
+assert fl.index("M104 S0") > fl.index("G1 E-1 F1800") and "M140 S0" in fl and fl.count("M106 S0") >= 1, fl[-12:]
+assert "M106 S255" in fl and fl.index("M106 S255") > fl.index("G1 Z0.2 F600"), "part fan comes on after the first layers"
+fl2 = _cal("OK_CAL_FLOW", {"HEIGHT": 20, "PA_MAX": 0.05, "FAN": 0}, nozzle_filament=True)
+assert len([l for l in fl2 if l.startswith("SET_PRESSURE_ADVANCE") and "SMOOTH_TIME=0.04" in l]) == 99 and "M106 S0" in fl2 and "M106 S255" not in fl2
+
+
+# =============================================================================================
+# Manual PAUSE -> RESUME: the filament tip must be back at "primed" when the print goes on (no under-extrusion),
+# whether the resume purges (relief E-1 at the end of a purge chunk) or not (PURGE=0: only the pause retract).
+# A tiny tip model: tip == 0 is primed; retracts move it back, extruding refills it and the excess leaves the nozzle.
+# =============================================================================================
+def _tip_after(trace):
+    tip = 0.0
+    for l in trace:
+        m = re.match(r"G1 E(-?[0-9.]+) F", l)
+        if m:
+            v = float(m.group(1))
+            tip = min(0.0, tip + v) if v > 0 else tip + v
+    return tip
+
+def _pause_resume(resume_params=None, pause_hot=True, resume_hot=True, **kw):
+    st = _cal_state(curz=30.0, curx=120.0, cury=85.0, can_extrude=pause_hot, **kw)
+    sim = _Sim(st, _FakeAce())
+    sim.run_macro("PAUSE", {})
+    st["pause_resume"]["is_paused"] = 1
+    st["extruder"]["can_extrude"] = resume_hot      # RESUME heats first
+    st["gcode_macro RESUME"]["etemp"] = 220 if resume_hot else 0
+    sim.run_macro("RESUME", resume_params or {})
+    return sim.trace
+
+rt = _pause_resume(ace_on=False)
+assert "G1 E-2.00 F1800" in rt and _tip_after(rt) == 0.0, (_tip_after(rt), [l for l in rt if l.startswith("G1 E")])
+assert rt.index("BASE_RESUME VELOCITY=50.0") < rt.index("G1 E1.00 F1800"), "re-prime at the part, after BASE_RESUME lowered the nozzle"
+rt0 = _pause_resume({"PURGE": 0}, ace_on=False)
+assert "G1 E2.00 F1800" in rt0 and _tip_after(rt0) == 0.0, [l for l in rt0 if l.startswith("G1 E")]
+rtc = _pause_resume(ace_on=False, pause_hot=False)       # cold at pause: nothing was retracted, only the purge relief comes back
+assert "G1 E-2.00 F1800" not in rtc and _tip_after(rtc) == 0.0, [l for l in rtc if l.startswith("G1 E")]
+rta = _pause_resume(ace_on=True)
+assert _tip_after(rta) == 0.0, [l for l in rta if l.startswith("G1 E")]
+# a second pause/resume does not inherit the first one's deficit
+st2 = _cal_state(curz=30.0)
+sim2 = _Sim(st2, _FakeAce())
+sim2.run_macro("_OK_RESUME_REPRIME")
+assert not any(l.startswith("G1 E") for l in sim2.trace) and st2["gcode_macro _PAUSE_RESUME_STATE"]["resume_deficit"] == 0
+
+if os.environ.get("OK_TRACE"):
+    for label, sim in (("5a", sa), ("5b", sb), ("5c", sc), ("5d", sd), ("no-ACE", sg)):
+        print("=== TRACE", label)
+        for l in sim.trace:
+            print("   ", l)
+PY
+pass "T3 makro doğrulama (PAUSE/RESUME/FLUSH_POOP/fan, renk değişimi purge/chunk, G9111/UNDERLINE) geçti"
 
 echo "26. kobra-screen/app.sh harici girdi POSIX/BusyBox/shellcheck denetimi (kapsam dışı dosya)..."
 KS_SCAN_OK=1

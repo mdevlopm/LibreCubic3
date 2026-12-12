@@ -9,11 +9,48 @@ import configparser
 import copy
 import io
 import json
+import os
+import re
 import sys
 import threading
 import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+
+CAL_MACROS = ("OK_FULL_CALIBRATION", "OK_CAL_PID_NOZZLE", "OK_CAL_PID_BED", "OK_CAL_ZOFFSET", "OK_CAL_MESH",
+              "OK_CAL_SHAPER", "OK_CAL_FLOW")
+CAL_PARAMS = {"PID_NOZZLE": "pid_nozzle", "PID_BED": "pid_bed", "ZOFFSET": "zoffset", "MESH": "mesh",
+              "SHAPER": "shaper"}
+CAL_STEP_MACROS = {"OK_CAL_PID_NOZZLE": "pid_nozzle", "OK_CAL_PID_BED": "pid_bed", "OK_CAL_ZOFFSET": "zoffset",
+                   "OK_CAL_MESH": "mesh", "OK_CAL_SHAPER": "shaper", "OK_CAL_FLOW": "flow"}
+
+
+def _is_number(value):
+    try:
+        float(value)
+        return True
+    except (TypeError, ValueError):
+        return False
+
+
+CAL_CFG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "open-kobra", "config",
+                       "open_kobra_homing.cfg")
+
+
+def cfg_message(prefix, default):
+    """The console line a calibration macro prints, taken from open_kobra_homing.cfg (jinja `{...}` replaced by
+    a number) so the fake says exactly what the printer says; `default` is used when the cfg is not around."""
+    try:
+        with open(CAL_CFG, encoding="utf-8") as handle:
+            text = handle.read()
+    except OSError:
+        return default
+    for match in re.finditer(r'RESPOND TYPE=echo MSG="([^"]*)"', text):
+        message = match.group(1)
+        if message.startswith(prefix):
+            return re.sub(r"\{[^}]*\}", "0.123", message)
+    return default
 
 
 class FakePrinter:
@@ -154,6 +191,7 @@ class FakePrinter:
                          "thumbnails": [{"width": 32, "height": 32, "relative_path": ".thumbs/kutu-32x32.png"},
                                         {"width": 96, "height": 96, "relative_path": ".thumbs/kutu-96x96.png"}]}
         self.config_files = {}
+        self.gcode_files = {}
         self.base_settings = {
             "extruder": {"max_temp": 320.0, "min_temp": -200.0, "min_extrude_temp": 170.0,
                          "max_extrude_only_distance": 100.0},
@@ -180,6 +218,10 @@ class FakePrinter:
             "temperature_sensor ace_temp": {"min_temp": 0.0, "max_temp": 70.0},
         }
         self.settings = copy.deepcopy(self.base_settings)
+        # calibration macros (open-kobra OK_FULL_CALIBRATION / OK_CAL_*): present unless a test switches them off
+        self.cal_macros = list(CAL_MACROS)
+        self.save_on_finish = True  # the macros SAVE_CONFIG at their end (SAVE=1 is their default)
+        self.pending_items = {}  # SAVE_CONFIG items waiting to be saved (configfile.save_config_pending_items)
 
     def reload_config(self):
         settings = copy.deepcopy(self.base_settings)
@@ -307,6 +349,57 @@ class FakePrinter:
     def respond(self, text):
         self.gcode_store.append({"message": text, "time": time.time(), "type": "response"})
 
+    def save_config(self):
+        """SAVE_CONFIG: pending values become part of the config (the real Klipper also restarts)."""
+        for section, options in self.pending_items.items():
+            self.settings.setdefault(section, {}).update({k: float(v) if _is_number(v) else v
+                                                          for k, v in options.items()})
+        self.pending_items = {}
+        # Klipper restarts after SAVE_CONFIG: the measured matrix is gone, only the saved profile is left
+        mesh = self.status.get("bed_mesh")
+        if mesh and mesh.get("probed_matrix"):
+            mesh["probed_matrix"] = [[]]
+            mesh["mesh_matrix"] = [[]]
+
+    def run_calibration_step(self, step):
+        """What one OK_CAL_* step leaves behind, with the console lines the macros print."""
+        names = {"pid_nozzle": "OK_CAL_PID_NOZZLE", "pid_bed": "OK_CAL_PID_BED", "zoffset": "OK_CAL_ZOFFSET",
+                 "mesh": "OK_CAL_MESH", "shaper": "OK_CAL_SHAPER", "flow": "OK_CAL_FLOW"}
+        self.respond("echo: " + cfg_message("%s: " % names[step], "%s: started" % names[step]))
+        if step == "pid_nozzle":
+            self.pending_items["extruder"] = {"pid_kp": "23.412", "pid_ki": "1.918", "pid_kd": "71.404"}
+        elif step == "pid_bed":
+            self.pending_items["heater_bed"] = {"pid_kp": "54.027", "pid_ki": "0.770", "pid_kd": "948.182"}
+        elif step == "zoffset":
+            self.status["leviq3"]["z_offset"] = -0.172
+        elif step == "mesh":
+            self.status["bed_mesh"] = {
+                "profile_name": "default", "mesh_min": [15.0, 15.0], "mesh_max": [240.0, 235.0],
+                "probed_matrix": [[-0.20 + 0.05 * r + 0.02 * c for c in range(5)] for r in range(5)],
+                "mesh_matrix": [[]]}
+            matrix = self.status["bed_mesh"]["probed_matrix"]
+            self.pending_items["bed_mesh default"] = {"points": "..."}  # the new profile waits for SAVE_CONFIG
+            self.status["bed_mesh"]["profiles"] = {"default": {"points": matrix, "mesh_params": {}}}
+        elif step == "shaper":
+            self.pending_items["input_shaper"] = {
+                "shaper_type_x": "mzv", "shaper_freq_x": "54.2", "shaper_type_y": "ei", "shaper_freq_y": "41.0"}
+        if step == "flow":
+            self.respond("echo: " + cfg_message("OK_CAL_FLOW: tower done", "OK_CAL_FLOW: tower done. Find the height"))
+        else:
+            self.respond("echo: " + cfg_message("%s: done" % names[step], "%s: done, the new values are pending"
+                                                % names[step]))
+
+    def calibration_finish(self, save):
+        """_OK_CAL_FINISH of open_kobra_homing.cfg, with its exact console lines."""
+        if save and self.pending_items:
+            self.respond("echo: " + cfg_message("OK_CAL: saving", "OK_CAL: saving the new values with SAVE_CONFIG"))
+            self.save_config()
+        elif save:
+            self.respond("echo: " + cfg_message("OK_CAL: nothing to save", "OK_CAL: nothing to save"))
+        else:
+            self.respond("echo: " + cfg_message("OK_CAL: new values are pending",
+                                                "OK_CAL: new values are pending, SAVE_CONFIG was left to the caller"))
+
     def run_gcode(self, script):
         with self.lock:
             self.gcodes.append(script)
@@ -341,6 +434,21 @@ class FakePrinter:
                     for i, axis in enumerate("XYZ"):
                         if axis in params:
                             self.status["toolhead"]["position"][i] += float(params[axis])
+                elif cmd == "OK_FULL_CALIBRATION":
+                    self.respond("echo: " + cfg_message("OK_FULL_CALIBRATION: start", "OK_FULL_CALIBRATION: start"))
+                    for param, step in CAL_PARAMS.items():
+                        if named.get(param, "1") != "0":
+                            self.run_calibration_step(step)
+                            self.calibration_finish(False)  # every step runs with SAVE=0 inside the full macro
+                    self.respond("echo: " + cfg_message("OK_FULL_CALIBRATION: all chosen steps finished",
+                                                        "OK_FULL_CALIBRATION: all chosen steps finished"))
+                    self.calibration_finish(self.save_on_finish)
+                elif cmd in CAL_STEP_MACROS:
+                    self.run_calibration_step(CAL_STEP_MACROS[cmd])
+                    if cmd != "OK_CAL_FLOW":
+                        self.calibration_finish(self.save_on_finish and named.get("SAVE", "1") != "0")
+                elif cmd == "SAVE_CONFIG":
+                    self.save_config()
                 elif cmd == "TURN_OFF_HEATERS":
                     self.status["extruder"]["target"] = self.status["heater_bed"]["target"] = 0.0
                 elif cmd == "M220":
@@ -462,9 +570,17 @@ class FakePrinter:
         if path == "/printer/objects/query":
             objects = body["objects"]
             if "configfile" in objects:
-                return {"status": {"configfile": {"settings": self.settings}}}
+                configfile = {"settings": self.settings, "save_config_pending": bool(self.pending_items),
+                              "save_config_pending_items": self.pending_items}
+                with self.lock:
+                    others = {k: self.status[k] for k in objects if k in self.status}
+                return {"status": json.loads(json.dumps(dict(others, configfile=configfile)))}
             with self.lock:
                 return {"status": json.loads(json.dumps({k: self.status[k] for k in objects if k in self.status}))}
+        if path == "/printer/objects/list":
+            return {"objects": ["webhooks", "configfile", "extruder", "heater_bed", "gcode_macro G9111"]
+                    + ["gcode_macro " + name for name in self.cal_macros]
+                    + (["gcode_macro OK_CAL_FLOW_RESTORE"] if "OK_CAL_FLOW" in self.cal_macros else [])}
         if path == "/printer/gcode/script":
             self.run_gcode(body["script"])
             return "ok"
@@ -606,14 +722,64 @@ def serve(printer, port=0, simulate=True):
 
         def _handle(self):
             url = urllib.parse.urlsplit(self.path)
-            if self.command == "GET" and url.path.startswith("/server/files/gcodes/"):
-                data = printer.thumbnail()
-                self.send_response(200)
-                self.send_header("Content-Type", "image/png")
-                self.send_header("Content-Length", str(len(data)))
-                self.end_headers()
-                self.wfile.write(data)
-                return
+            if url.path.startswith("/server/files/gcodes/"):
+                rel = urllib.parse.unquote(url.path[len("/server/files/gcodes/"):]).lstrip("/")
+                if self.command == "GET":
+                    with printer.lock:
+                        has_gcode = rel in printer.gcode_files
+                        data = printer.gcode_files[rel] if has_gcode else printer.thumbnail()
+                    ctype = "text/plain; charset=utf-8" if has_gcode else "image/png"
+                    rng = self.headers.get("Range", "")
+                    if rng.startswith("bytes="):
+                        spec = rng[6:].split(",", 1)[0].strip()
+                        parts = spec.split("-", 1)
+                        total = len(data)
+                        if total == 0:
+                            self.send_response(416)
+                            self.send_header("Content-Range", "bytes */0")
+                            self.send_header("Content-Length", "0")
+                            self.end_headers()
+                            return
+                        start = int(parts[0]) if parts[0] else 0
+                        end = int(parts[1]) if len(parts) > 1 and parts[1] else total - 1
+                        if start >= total or end < start:
+                            self.send_response(416)
+                            self.send_header("Content-Range", "bytes */%d" % total)
+                            self.send_header("Content-Length", "0")
+                            self.end_headers()
+                            return
+                        end = min(end, total - 1)
+                        chunk = data[start:end + 1]
+                        self.send_response(206)
+                        self.send_header("Content-Type", ctype)
+                        self.send_header("Content-Range", "bytes %d-%d/%d" % (start, end, total))
+                        self.send_header("Content-Length", str(len(chunk)))
+                        self.end_headers()
+                        self.wfile.write(chunk)
+                        return
+                    self.send_response(200)
+                    self.send_header("Content-Type", ctype)
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                    return
+                if self.command == "DELETE":
+                    with printer.lock:
+                        cur_state = printer.status["print_stats"].get("state")
+                        cur_file = printer.status["print_stats"].get("filename")
+                        if cur_state in ("printing", "paused") and cur_file == rel:
+                            self._send_json({"error": {"code": 403, "message": "File is currently in use"}}, 403)
+                            return
+                        if not any(f.get("path") == rel for f in printer.files):
+                            self._send_json({"error": {"code": 404, "message": "Not Found"}}, 404)
+                            return
+                        printer.files = [f for f in printer.files if f.get("path") != rel]
+                        printer.gcode_files.pop(rel, None)
+                        for job in printer.history_jobs:
+                            if job.get("filename") == rel:
+                                job["exists"] = False
+                    self._send_json({"result": {"action": "delete_file", "item": {"path": rel, "root": "gcodes"}}})
+                    return
             if url.path.startswith("/server/files/config/"):
                 rel = urllib.parse.unquote(url.path[len("/server/files/config/"):]).lstrip("/")
                 if self.command == "GET":
@@ -647,6 +813,16 @@ def serve(printer, port=0, simulate=True):
                     rel = (subpath + "/" + filename) if subpath else filename
                     if root == "config":
                         printer.config_files[rel] = data
+                    elif root == "gcodes":
+                        with printer.lock:
+                            cur_state = printer.status["print_stats"].get("state")
+                            cur_file = printer.status["print_stats"].get("filename")
+                            if cur_state in ("printing", "paused") and cur_file == rel:
+                                self._send_json({"error": {"code": 403, "message": "File is currently in use"}}, 403)
+                                return
+                            printer.gcode_files[rel] = data
+                            printer.files = [f for f in printer.files if f.get("path") != rel]
+                            printer.files.append({"path": rel, "modified": time.time(), "size": len(data)})
                     self._send_json({"item": {"path": rel, "root": root, "size": len(data)},
                                      "action": "create_file"}, 201)
                 except ValueError as exc:

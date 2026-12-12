@@ -201,7 +201,8 @@ class ExtrusionGuardTests(unittest.TestCase):
         post_scripts = [s for s in self.gcode.scripts if "_ACE_POST_TOOLCHANGE" in s]
         self.assertTrue(len(post_scripts) > 0)
         self.assertIn("PURGELENGTH=50.0", post_scripts[0])
-        self.assertIn("PURGED_AMOUNT=22.0", post_scripts[0])
+        # 22 mm load is within the 50 mm sensor-to-nozzle path (no hanging excess exited nozzle)
+        self.assertIn("PURGED_AMOUNT=0.0", post_scripts[0])
         self.assertEqual(self.ace.state.get("ace_filament_pos"), "nozzle")
 
     def test_ace_change_tool_error_dialog_omits_extrude_button_when_false(self):

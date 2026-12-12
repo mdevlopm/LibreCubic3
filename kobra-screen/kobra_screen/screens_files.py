@@ -1,6 +1,8 @@
 """File browser, print confirmation, print history and bed-mesh screen builders."""
 
-from . import i18n, tool_map
+import os
+
+from . import i18n, tool_map, usb_files
 from .screens_common import (
     FILES_PER_PAGE, HISTORY_PER_PAGE, _format_date, _format_filament_mm, _format_size, duration, section,
     status_badge,
@@ -9,7 +11,8 @@ from .widgets import Button, Card, Icon, Label, MeshSurface, Picture, Row, Rule,
 
 
 def files(app, arg):
-    raw = list(app.state.files or ())
+    is_usb = getattr(app, "file_source", "printer") == "usb"
+    raw = list((app.usb_files if is_usb else app.state.files) or ())
     if app.file_sort == "oldest":
         items = sorted(raw, key=lambda f: f.get("modified", 0))
     elif app.file_sort == "name":
@@ -20,6 +23,19 @@ def files(app, arg):
     pages = max(1, -(-len(items) // FILES_PER_PAGE))
     app.file_page = max(0, min(app.file_page, pages - 1))
     start = app.file_page * FILES_PER_PAGE
+
+    def toggle_source():
+        new_src = "printer" if is_usb else "usb"
+        with app._lock:
+            app.file_source = new_src
+            app.file_page = 0
+            if new_src == "usb":
+                app.usb_scanning = True
+            app.dirty = True
+        if new_src == "usb":
+            app.run_async(app.refresh_usb_files)
+        else:
+            app.run_async(app.refresh_files)
 
     def set_sort(mode):
         app.file_sort = mode
@@ -33,29 +49,53 @@ def files(app, arg):
     ])], color="surface2", border="border_subtle", radius=10, pad=2, gap=2)
 
     file_rows = []
-    for item in items[start:start + FILES_PER_PAGE]:
-        sub = "%s · %s" % (_format_size(item.get("size")), _format_date(item.get("modified")))
-        file_rows.append(Row(44, [Button(
-            item["path"],
-            lambda path=item["path"]: app.open("file", path),
-            "card",
-            icon="file",
-            align="left",
-            sub=sub,
-            right_icon="next",
-        )]))
-    if not items:
-        file_rows.append(Row(60, [Label(app.tr("Dosya yok"), color="muted", align="center")]))
+    if is_usb and getattr(app, "usb_scanning", False):
+        file_rows.append(Card([
+            Row(36, [Spacer(), Icon("usb", "big", "muted", weight=0.3), Spacer()]),
+            Row(23, [Label(app.tr("Taranıyor…"), size="med", color="muted", align="center")]),
+        ], pad=10, gap=4))
+    elif is_usb and not app.usb_mount:
+        file_rows.append(Card([
+            Row(36, [Spacer(), Icon("usb", "big", "muted", weight=0.3), Spacer()]),
+            Row(23, [Label(app.tr("USB bellek takılı değil"), size="med", color="muted", align="center")]),
+            Row(40, [Label(app.tr("FAT32 USB belleği takıp yenileyin"), size="small", color="tertiary", align="center")]),
+        ], pad=10, gap=4))
+    else:
+        target_page = "usb_file" if is_usb else "file"
+        for item in items[start:start + FILES_PER_PAGE]:
+            sub = "%s · %s" % (_format_size(item.get("size")), _format_date(item.get("modified")))
+            file_rows.append(Row(44, [Button(
+                item["path"],
+                lambda path=item["path"], pg=target_page: app.open(pg, path),
+                "card",
+                icon="file",
+                align="left",
+                sub=sub,
+                right_icon="next",
+            )]))
+        if not items:
+            empty_msg = app.tr("USB'de G-code dosyası yok") if is_usb else app.tr("Dosya yok")
+            file_rows.append(Row(60, [Label(empty_msg, color="muted", align="center")]))
 
     def turn(delta):
         app.file_page += delta
         app.dirty = True
 
+    def do_refresh():
+        if is_usb:
+            with app._lock:
+                app.usb_scanning = True
+                app.dirty = True
+            app.run_async(app.refresh_usb_files)
+        else:
+            app.run_async(app.refresh_files)
+
     paging = Row(44, [
-        Button("", app.when(app.file_page > 0, lambda: turn(-1)), icon="prev"),
-        Label("%d / %d" % (app.file_page + 1, pages), size="med", color="muted", align="center"),
-        Button("", app.when(app.file_page < pages - 1, lambda: turn(1)), icon="next"),
-        Button("", lambda: app.run_async(app.refresh_files), icon="refresh"),
+        Button("", app.when(app.file_page > 0, lambda: turn(-1)), icon="prev", weight=0.68),
+        Label("%d / %d" % (app.file_page + 1, pages), size="small", color="muted", align="center", weight=0.90),
+        Button("", app.when(app.file_page < pages - 1, lambda: turn(1)), icon="next", weight=0.68),
+        Button(app.tr("USB"), toggle_source, "active" if is_usb else "normal", icon="usb", weight=1.20),
+        Button("", do_refresh, icon="refresh", weight=0.68),
     ])
     return [Card([sort_bar] + file_rows + [paging], color="bg", border=None, radius=0, pad=0, gap=2)]
 
@@ -114,9 +154,84 @@ def file(app, path):
         rows.append(tool_map_row(app, path, plan))
     locked = bool(app.heating_lock)
     can_start = app.idle and not locked and not tool_map.unresolved(plan)
-    rows.append(Row(48, [Button(app.tr("Yazdır"), app.when(can_start, start), "primary",
-                                icon="lock" if locked else "play")]))
+    is_active_print = app.printing and app.get("print_stats", "filename", "") == path
+    can_delete = app.state.connected and not is_active_print
+
+    def ask_delete():
+        app.confirm(
+            app.tr("%s dosyası kalıcı olarak silinsin mi?") % path,
+            lambda p=path: app.delete_file(p),
+            "danger",
+            yes_label="Sil",
+        )
+
+    rows.append(Row(48, [
+        Button(app.tr("Yazdır"), app.when(can_start, start), "primary",
+               icon="lock" if locked else "play", weight=1.5),
+        Button(app.tr("Sil"), app.when(can_delete, ask_delete), "outline_danger",
+               icon="delete", weight=0.9),
+    ]))
     return rows
+
+
+def usb_file(app, rel_path):
+    """USB G-code file detail page: copy to printer storage and/or copy & start printing."""
+    item = next((f for f in (app.usb_files or ()) if f.get("path") == rel_path), None)
+    if item is None:
+        return [Card([Row(60, [Label(app.tr("Dosya bulunamadı"), color="muted", align="center")])], pad=12)]
+    name = item.get("name") or os.path.basename(rel_path)
+    dest_name = usb_files.safe_upload_name(rel_path)
+    size_txt = _format_size(item.get("size"))
+    date_txt = _format_date(item.get("modified"), with_year=True)
+    on_printer = any(f.get("path") == dest_name for f in (app.state.files or ()))
+    copying = bool(app.usb_copying)
+    locked = bool(app.heating_lock)
+    can_copy = app.state.connected and not copying
+    can_print = app.idle and not locked and not copying
+
+    def run_transfer(start_print):
+        if start_print and app.heating_lock:
+            app.notify(app.tr("Isıtma kilidi açık"))
+            return
+        if start_print and getattr(app, "extrusion_lock", False):
+            app.notify(app.tr("Ekstrüzyon kilidi açık"))
+            return
+        if on_printer:
+            app.confirm(
+                app.tr("%s yazıcıda zaten var. Üzerine yazılsın mı?") % dest_name,
+                lambda p=rel_path, sp=start_print: app.copy_usb_file(p, start_print=sp),
+                "danger",
+                yes_label="Üzerine yaz",
+            )
+            return
+        app.copy_usb_file(rel_path, start_print=start_print)
+
+    if copying:
+        note_txt, note_col = app.tr("Kopyalanıyor…"), "warn"
+    elif on_printer:
+        note_txt, note_col = app.tr("Yazıcıda zaten mevcut"), "ok"
+    else:
+        note_txt, note_col = app.tr("Yazıcıya kopyalanır"), "tertiary"
+
+    return [
+        Card([Row(64, [Spacer(0.25), Icon("usb", "xl", "info", weight=1), Spacer(0.25)])],
+             color="sunken", border="border_subtle", radius=12, pad=8),
+        Card([
+            Row(28, [Label(name, size="normal", align="center")]),
+            Row(23, [
+                status_badge("USB", "ok", weight=0.55),
+                Label("%s · %s" % (size_txt, date_txt), size="small", color="muted", align="right", weight=1.65),
+            ]),
+            Row(19, [Label(note_txt, size="small", color=note_col, align="center")]),
+        ], pad=8, gap=4),
+        print_options(app),
+        Row(48, [
+            Button(app.tr("Kopyala"), app.when(can_copy, lambda: run_transfer(False)), "normal",
+                   icon="copy", weight=1.0),
+            Button(app.tr("Yazdır"), app.when(can_print, lambda: run_transfer(True)), "primary",
+                   icon="lock" if locked else "play", weight=1.15),
+        ]),
+    ]
 
 
 def _tool_text(entry, sep=" "):

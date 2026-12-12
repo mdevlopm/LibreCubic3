@@ -100,10 +100,20 @@ To enable one:
 
 ## Uninstalling
 
-1. Delete the old `aGVscF9zb3Nf` folder from the stick.
+> **Partial removal from the Rinkhals web panel (`65-rinkhals-web`, `:8090`):** the app delete button in Rinkhals' web panel (`DELETE /api/apps/{id}`) only deletes `/useremain/home/rinkhals/apps/<app>` and its `.config` / `.enabled` / `.disabled` files. Deleting `05-open-kobra-guard`, `kobra-screen` or `ace-standalone` there does **not** remove `leviq3.py`, `open_kobra_homing.cfg`, the `[include ...]` lines in `printer.klipper.cfg`, `/useremain/home/rinkhals/open-kobra` or the `/userdata/app/gk/start.sh` rescue hook (partial removal). Use the uninstall SWU below for a full, clean removal.
+
+1. Use a **FAT32 + MBR** USB stick (GPT is not supported) and delete the old `aGVscF9zb3Nf` folder from it.
 2. Copy `dist/uninstall/aGVscF9zb3Nf` to the root of the stick.
 3. Insert it and wait for the second beep.
 4. The uninstaller first makes a safety backup (`open-kobra-pre-uninstall-<date>`, including `ace-standalone/config.json` and `*.config`), stops running LibreCubic3 apps, **first removes the `# open-kobra/begin ... # open-kobra/end` block from `printer.klipper.cfg`**, then removes `leviq3.py`, `leviq3.cfg`, `leviq3_state.json`, `open_kobra_homing.cfg`, `open_kobra_limits.cfg`, `/useremain/home/rinkhals/open-kobra`, `.open-kobra-version`, the numpy it installed (only if it installed it) and the `kobra-screen`, `ace-standalone`, `05-open-kobra-guard` apps. It **does not delete or roll back `printer.klipper.cfg`**, so `SAVE_CONFIG` results (Z-offset, bed mesh, PID) and your manual edits stay. The log is written to `aGVscF9zb3Nf/open-kobra-uninstall.log`.
+   - If Rinkhals was already removed (`rinkhals-uninstall`), a **stock leftover cleanup mode** runs instead: it removes the `# open-kobra-rescue` block from `start.sh`, `/useremain/open-kobra/rescue`, a half-finished `/useremain/open-kobra-bundle`, leftover `open-kobra-*` backups and the internal `/useremain/update.swu` copy.
+   - It never touches the `.disable-rinkhals` flags you set to stay on stock, but it removes a stale one-shot `/useremain/rinkhals/.reboot-marker` and the internal `/useremain/update.swu` copy.
+
+### Back to stock firmware and reinstalling Rinkhals
+
+1. **Remove LibreCubic3:** run the uninstall SWU above and wait for the second beep (Rinkhals stays).
+2. **Remove Rinkhals / back to stock:** run `rinkhals-uninstall` from the Rinkhals menu or SWU, or apply Anycubic's official stock firmware SWU as `aGVscF9zb3Nf/update.swu` on a **FAT32 + MBR** stick. If you removed Rinkhals first, running the LibreCubic3 uninstall SWU afterwards safely cleans the leftovers (`start.sh` rescue hook, `/useremain/open-kobra/rescue`, backups).
+3. **Reinstall Rinkhals:** make sure the stick is **FAT32 + MBR** and its root has no old `.disable-rinkhals` / `.enable-rinkhals` file. The LibreCubic3 install, uninstall and all-in-one scripts clean the internal `/useremain/update.swu` copy and the `/useremain/rinkhals/.reboot-marker` file, so `/useremain` does not fill up and the Rinkhals SWU installer is not silently skipped. Then copy the Rinkhals (or all-in-one) `aGVscF9zb3Nf/update.swu` to the stick and insert it.
 
 ## Recovery
 

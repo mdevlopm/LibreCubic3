@@ -2,7 +2,11 @@
     "$version": "1",
     "name": "Kobra Screen",
     "description": "Touchscreen UI for the Anycubic Kobra 3 and ACE Pro (Moonraker / Klipper)",
-    "version": "0.3.7",
+    "version": "0.3.9",
+    "depends": [
+        "40-moonraker",
+        "vanilla-klipper"
+    ],
     "requirements": {
         "cpu": 5,
         "memory": 25
@@ -38,8 +42,14 @@
         "language": {
             "display": "Language",
             "type": "enum",
-            "options": ["en", "tr"],
+            "options": ["en", "tr", "de"],
             "default": "en"
+        },
+        "theme": {
+            "display": "Theme",
+            "type": "enum",
+            "options": ["clean_dark", "light", "classic"],
+            "default": "clean_dark"
         }
     }
 }

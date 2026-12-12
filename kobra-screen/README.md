@@ -22,12 +22,15 @@ Normally it is installed by the LibreCubic3 USB package (see the [main README](.
 | `kobra_screen/moonraker.py` | Moonraker HTTP client based on `urllib.request` |
 | `kobra_screen/network.py` | Wi-Fi management via `wpa_supplicant` / `wpa_cli` / `udhcpc`, `.bak` backup and link watchdog |
 | `kobra_screen/touch_cal.py` | Touch calibration math, raw `/dev/input/event0` reader, `.config` storage |
-| `kobra_screen/i18n.py`, `lang_en.py`, `lang_tr.py` | Translation layer, persistent `language` setting, language file discovery |
+| `kobra_screen/i18n.py`, `lang_en.py`, `lang_tr.py`, `lang_de.py` | Translation layer (English, Turkish, German), persistent `language` setting, language file discovery |
 | `kobra_screen/app.py` | Main application facade (`App`, navigation, frame) |
 | `kobra_screen/app_models.py` | Shared constants, data classes (`Keypad`, `Confirm`, `Keyboard`, `TouchCalibration`, `State`) and `disable_rinkhals_app` |
 | `kobra_screen/app_settings.py`, `app_spools.py`, `app_polling.py`, `app_ace.py`, `app_system.py`, `gcode_safety.py`, `app_touch_cal.py` | `App` mixins: settings/power/events/beeper, maintenance/updates/spools, Moonraker polling/cache, ACE Pro state, limits/system/Wi-Fi, G-code safety locks, touch calibration |
-| `kobra_screen/screens.py` and `screens_*.py` | The 5 main tabs (`TABS`) and sub-pages (`PAGES`): home/control/temperatures, files/history/bed mesh, ACE/drying/spools, tools/limits/events/maintenance/updates, settings/system/Wi-Fi/calibration, modal dialogs |
-| `kobra_screen/sysinfo.py` | Tools → System status: host CPU/memory (Moonraker `proc_stats`), CPU share of the screen, Klipper and Moonraker, MCU load |
+| `kobra_screen/screens.py` and `screens_*.py` | The 4 main sections (`TABS`: Home, Control, Filament, Settings) and sub-pages (`PAGES`); `screens_menus.py` holds the grouped Settings lists |
+| `kobra_screen/calibration.py`, `app_calibration.py`, `screens_calibration.py` | Settings → Calibration → Printer calibration: step selection, run state machine driven by the `OK_CAL_*` macros' console lines, result summary |
+| `kobra_screen/theme.py` | Dark (default), light and classic themes: colours and styles only, the layout is the same |
+| `kobra_screen/usb_files.py` | USB stick file browser: copy to the printer, print, delete |
+| `kobra_screen/sysinfo.py` | Settings → Advanced → System monitor: host CPU/memory (Moonraker `proc_stats`), CPU share of the screen, Klipper and Moonraker, MCU load |
 | `kobra_screen/limits.py` | `open_kobra_limits.cfg` parser/writer and safety validation |
 | `kobra_screen/wizards.py` | Step-by-step wizards (cold pull, load/unload, nozzle cleaning, LeviQ, Z-offset, PID, input shaper) |
 | `kobra_screen/widgets.py` | 272×480 layout engine and widgets (`Row`, `Col`, `Card`, `Button`, `Label`, `Bar`, `Ring`, `Picture`) |
@@ -36,16 +39,20 @@ Normally it is installed by the LibreCubic3 USB package (see the [main README](.
 | `kobra_screen/render_pil.py` | Pillow PNG preview renderer for computers (not loaded on the printer) |
 | `app.sh`, `app.json` | Rinkhals app lifecycle (`status`, `start`, `stop`, `trial`, `disable`, `version`), crash supervisor and settings schema |
 | `fake_moonraker.py` | Fake Klipper + ACE Pro + LeviQ3 Moonraker server and fake Wi-Fi manager |
-| `test_*.py` | Unit tests: HTTP, layout (text fit in both languages), i18n, Wi-Fi/mode switching and a strict LVGL 9 contract (`StrictFakeLvgl`) |
+| `tests/test_*.py` | Unit tests: HTTP, layout (text fit in all languages and themes), i18n, Wi-Fi/mode switching and a strict LVGL 9 contract (`StrictFakeLvgl`) |
 
 ## Running and testing on a computer
 
 ```sh
 # Unit tests (fake Moonraker + strict LVGL 9 binding checks; needs Pillow)
-python3 -m unittest discover -p 'test_*.py'
+python3 -m unittest
 
-# PNG previews of every screen in both languages, written to preview/
+# Summary sheets of every screen for each theme and language: preview/sheet_<theme>_<lang>.png
+# (--pages also writes each screen as preview/pages_<theme>_<lang>/NN.png)
 python3 make_preview.py
+
+# Printer calibration screens: preview/calibration_<lang>_sheet.png
+python3 make_preview.py --calibration
 
 # Save one screen as PNG against the fake Moonraker
 python3 fake_moonraker.py &
@@ -54,9 +61,26 @@ python3 -m kobra_screen --port 7125 --preview out.png --tab filament --lang en
 
 Text-fit tests need the printer's UI font `AlibabaSans-Regular.ttf` (not included; see the main README). Without it they are skipped.
 
+## Screen layout
+
+Four sections, one main action per screen, touch targets of at least 44 px and a single accent colour:
+
+| Section | Contents |
+|---|---|
+| **Home** | Idle: status, nozzle/bed temperatures, the four ACE slots, a large **Print** button. Printing: preview, progress, time left, layer, temperatures, Pause / Stop / Print tune (speed, flow, Z fine-tune, fan, objects). |
+| **Control** | *Heat* (nozzle, bed, preheat presets, chart) · *Move* (axes, home, motors off) · *Other* (lights, part fan, extruder). |
+| **Filament** | *Slots* (ACE slots, external spool, manual load/unload, ACE settings) · *Drying* (5 presets, custom, stop). |
+| **Settings** | Printer · Calibration · Wi-Fi · Screen (brightness, theme, language, sound, touch calibration) · Maintenance and history · Advanced (limits, system monitor) · System (updates, restarts, back to stock, emergency stop). |
+
+The emergency stop is a small button in every page's title bar; it turns red while printing, heating, drying or calibrating.
+
+## Printer calibration
+
+Settings → Calibration → Printer calibration calls the open-kobra macros on the printer: `OK_FULL_CALIBRATION` (several steps, saved once at the end), or one of `OK_CAL_PID_NOZZLE`, `OK_CAL_PID_BED`, `OK_CAL_ZOFFSET`, `OK_CAL_MESH`, `OK_CAL_SHAPER`. `OK_CAL_FLOW` prints a pressure-advance test tower; it does not measure anything, you read the best height yourself. A calibration cannot start while printing, while another wizard or calibration runs, or while the heating lock is on. **Cancel** sends an emergency stop after a confirmation, because Klipper cannot stop a running macro. If a run fails the screen offers **Turn heaters off**.
+
 ## Settings
 
-The Moonraker host and port and the UI language (`language`: `"en"` / `"tr"`) can be changed in the Rinkhals app settings, on the screen under **Settings → Language**, or in `/useremain/home/rinkhals/apps/kobra-screen.config`.
+The Moonraker host and port and the UI language (`language`: `"en"` / `"tr"` / `"de"`) and theme (`theme`: `clean_dark` / `light` / `classic`) can be changed in the Rinkhals app settings, on the screen under **Settings → Screen**, or in `/useremain/home/rinkhals/apps/kobra-screen.config`.
 
 ## Adding a language
 

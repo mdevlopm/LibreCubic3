@@ -46,15 +46,18 @@ SLOT_COLOR_NAMES = {
     (40, 110, 230): "Mavi",
     (150, 70, 200): "Mor",
 }
-PAGE_TITLES = {"files": "Dosyalar", "file": "Baskı", "tune": "Baskı ayarı", "slot": "Yuva",
-               "slot_detail": "Yuva ayrıntısı", "ace": "ACE Pro", "dry_presets": "Kurutma önayarları",
+PAGE_TITLES = {"grp_printer": "Yazıcı", "grp_calibration": "Kalibrasyon", "grp_screen": "Ekran",
+               "grp_service": "Bakım ve geçmiş", "grp_advanced": "Gelişmiş",
+               "files": "Dosyalar", "file": "Baskı", "usb_file": "USB dosyası", "tune": "Baskı ayarı", "slot": "Yuva",
+               "slot_detail": "Yuva ayrıntısı", "ace": "ACE Pro",
                "heat_chart": "Sıcaklık grafiği", "bed_mesh": "Tabla haritası", "sysinfo": "Sistem durumu",
                "tool_map": "Yuva eşleştirme",
                "limits": "Sınırlar", "wifi": "Wi-Fi", "wifi_net": "Wi-Fi ağı", "language": "Dil / Language",
+               "theme": "Tema",
                "history": "Baskı geçmişi", "history_detail": "Baskı ayrıntısı",
                "events": "Olay geçmişi", "maintenance": "Bakım", "updates": "Güncelleme", "system": "Sistem",
                "sound": "Sesli uyarı", "spool": "Kalan filament",
-               "objects": "Nesneler", "display": "Ekran", "wizard": ""}
+               "objects": "Nesneler", "display": "Parlaklık ve uyku", "calibration": "Yazıcı kalibrasyonu", "wizard": ""}
 
 
 def _format_size(size_bytes):
@@ -111,7 +114,7 @@ def section(title, value="", color="muted", w1=1.0, w2=1.0):
                     Label(value, size="small", color=color, align="right", weight=w2)])
 
 
-def segmented(buttons, height=36):
+def segmented(buttons, height=40):
     return Card([Row(height, buttons)], color="surface2", border="border_subtle", radius=10, pad=2, gap=2)
 
 
@@ -151,7 +154,7 @@ def _z_offset_text(app):
     z_adj = float(ho[2]) if isinstance(ho, (list, tuple)) and len(ho) > 2 else 0.0
     if abs(z_adj) >= 0.0005:
         return "Z %.3f (%+.3f)" % (z_off, z_adj)
-    return "Z-offset %.3f mm" % z_off
+    return "%s %.3f mm" % (app.tr("Z-offset"), z_off)
 
 
 def fan_card(app, steps=(0, 25, 50, 75, 100), pad=8, btn_h=44):
@@ -174,3 +177,36 @@ def light_buttons(app, height=44):
 
 def blank(height):
     return Row(height, [Spacer()])
+
+
+# ---- shared building blocks of the redesigned screens (one list-row height, one gap) ----
+
+LIST_H = 46     # a menu/list row: icon, title, optional second line, chevron
+ACTION_H = 48   # the one main action of a screen (primary button)
+LIST_GAP = 6
+
+
+def stack(rows, gap=LIST_GAP):
+    """Rows of one screen on the plain background with the standard spacing."""
+    return [Card(rows, color="bg", border=None, radius=0, pad=0, gap=gap)]
+
+
+def group_label(app, text, right=""):
+    """Small caption above a group of rows."""
+    if right:
+        return Row(19, [Label(app.tr(text), size="small", color="tertiary", weight=1.0),
+                        Label(right, size="small", color="tertiary", align="right", weight=1.0)])
+    return Row(19, [Label(app.tr(text), size="small", color="tertiary")])
+
+
+def menu_row(app, title, target, icon, sub="", enabled=True, kind="card", icon_color=None, short=False,
+             right="next", height=LIST_H):
+    """A list entry: `target` is a page name (opened) or a callable; shows a chevron unless `right` is None."""
+    action = target if callable(target) else (lambda page=target: app.open(page))
+    return Row(height, [Button(app.tr_short(title) if short else app.tr(title), action if enabled else None, kind,
+                               icon=icon, align="left", right_icon=right, sub=sub, icon_color=icon_color)])
+
+
+def toggle_row(app, title, icon, value, action, enabled=True, height=LIST_H, sub=""):
+    return Row(height, [Button(app.tr(title), action if enabled else None, "card", icon=icon, align="left",
+                               toggle=bool(value), sub=sub)])

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Render every screen against the fake Moonraker into preview/sheet.png and preview/sheet_en.png."""
+"""Render every screen against the fake Moonraker into preview/sheet*.png for both themes."""
 
 import os
 import sys
@@ -8,7 +8,7 @@ import tempfile
 from PIL import Image
 
 from fake_moonraker import FakePrinter, FakeWifiManager, serve
-from kobra_screen import i18n
+from kobra_screen import i18n, theme
 from kobra_screen.app import App
 from kobra_screen.moonraker import Moonraker
 from kobra_screen.render_pil import render
@@ -17,7 +17,8 @@ from kobra_screen.widgets import HEIGHT, WIDTH
 COLUMNS = 5
 
 
-def render_sheet(lang, out_path, pages_dir=None):
+def render_sheet(lang, out_path, pages_dir=None, theme_name=None, extra_out_paths=()):
+    chosen_theme = theme.normalize_theme(theme_name) if theme_name else theme.DEFAULT_THEME
     printer = FakePrinter()
     httpd = serve(printer, simulate=False)
     tmp_home = tempfile.TemporaryDirectory()
@@ -27,6 +28,7 @@ def render_sheet(lang, out_path, pages_dir=None):
             wifi=FakeWifiManager(),
             lang=lang,
             rinkhals_home=tmp_home.name,
+            theme_name=chosen_theme,
         )
         app.extrusion_lock = False
         shots = []
@@ -49,60 +51,56 @@ def render_sheet(lang, out_path, pages_dir=None):
                 printer.tick()
 
         app.refresh()
-        shot()                                                   # home, idle
-        press("Yazdır"); shot()                                  # files
-        press("kutu_08.gcode"); shot()                           # file details
-        app.open("tool_map", "kutu_08.gcode"); shot()            # ACE slot mapping
+        shot()                                                   # 1  home, idle
+        press("Yazdır"); shot()                                  # 2  files
+        press("kutu_08.gcode"); shot()                           # 3  file details
+        app.open("tool_map", "kutu_08.gcode"); shot()            # 4  ACE slot mapping
         app.back()
         printer.status["extruder"]["target"] = 210.0
         printer.status["heater_bed"]["target"] = 60.0
         ticks(12)
-        press("Yazdır"); ticks(17); shot()                       # home, printing
-        press("Baskı ayarı", "Sport"); shot()                    # tune
-        press("Nesneler"); shot()                                # print objects (exclude_object)
+        press("Yazdır"); ticks(17); shot()                       # 5  home, printing
+        press("Baskı ayarı", "Sport"); shot()                    # 6  tune
+        press("Nesneler"); shot()                                # 7  print objects (exclude_object)
         app.back()
         app.back()
-        press("Kontrol"); shot()                                 # control: heat
-        press("Ayrıntı"); shot()                                 # heat chart detail
+        press("Kontrol"); shot()                                 # 8  control: heat
+        press("Ayrıntı"); shot()                                 # 9  heat chart detail
         app.back()
-        app.press("210°C"); press("2", "3"); shot()              # keypad
+        app.press("210°C"); press("2", "3"); shot()              # 10 keypad
         press("Vazgeç")
         printer.status["extruder"]["target"] = 0.0
         printer.status["heater_bed"]["target"] = 0.0
         app.refresh()
-        press("PLA"); shot()                                     # "start heating?" confirmation with "don't ask again"
+        press("PLA"); shot()                                     # 11 "start heating?" confirmation
         press("Vazgeç")
         printer.status["extruder"]["target"] = 210.0
         printer.status["heater_bed"]["target"] = 60.0
         app.refresh()
         printer.status["print_stats"]["state"] = "standby"
         app.refresh()
-        press("Eksen"); app.press("", icon="home"); shot()       # control: move (homed)
-        press("Ek"); shot()                                      # control: extra
-        press("Makara")
-        assert app.press(t("PLA"), icon="thermo")
+        press("Hareket"); app.press("", icon="home"); shot()     # 12 control: move (homed)
+        press("Diğer"); shot()                                   # 13 control: lights, fan, extruder
+        press("Filament"); shot()                                # 14 filament: slots
+        press("Kurutma"); shot()                                 # 15 filament: dryer
+        assert app.press(t("PLA"))
         app.refresh()
-        shot()                                                   # filament + dryer
-        press("PETG"); shot()                                    # slot page
-        app.open("spool", 1); press("1000 g"); shot()            # spool remaining page
+        shot()                                                   # 16 drying
+        press("Yuvalar")
+        press("PETG"); shot()                                    # 17 slot page
+        app.open("spool", 1); press("1000 g"); shot()            # 18 spool remaining page
         app.back()
-        press("Ayrıntı"); shot()                                 # slot detail page
+        press("Ayrıntı"); shot()                                 # 19 slot detail page (manual feed)
         app.back()
         app.back()
-        press("ACE Pro ayarları"); shot()                        # ace: status
-        press("Özellik"); shot()                                 # ace: features
-        press("İşlem"); shot()                                   # ace: ops
+        press("ACE Pro ayarları"); shot()                        # 20 ace: status
+        press("Özellik"); shot()                                 # 21 ace: features
+        press("İşlem"); shot()                                   # 22 ace: ops
         app.back()
         app.log_event("Klipper hatası örnek kaydı", severity="error", source="klipper")
         app.log_event("Baskı tamamlandı", severity="ok", source="notify")
-        press("Araçlar"); shot()                                 # tools
-        press("Baskı geçmişi"); shot()                           # history list + totals
-        app.open("history_detail", printer.history_jobs[0]["job_id"]); shot()  # history detail
-        app.back()
-        app.back()
-        press("Olay geçmişi"); shot()                            # event log
-        app.back()
-        press("Bakım"); shot()                                   # maintenance reminders
+        press("Ayarlar"); shot()                                 # 23 settings (grouped list)
+        press("Yazıcı"); shot()                                  # 24 settings > printer (Z-offset, locks)
         app.back()
         printer.config_files["printer_mutable.cfg"] = (
             '{"bed_mesh default": {"min_x": "15", "max_x": "240", "min_y": "15", "max_y": "235", '
@@ -113,10 +111,56 @@ def render_sheet(lang, out_path, pages_dir=None):
             '0.539500, 0.467500, 0.429000, 0.339000, 0.160500\\n'
             '0.970000, 0.882000, 0.817000, 0.699000, 0.638500"}}'
         ).encode("utf-8")
-        press("Tabla haritası"); shot()                          # bed mesh: badge + 3D surface + "Re-measure"
-        app.bed_mesh_drag(35.0, 50.0, final=True); shot()        # the same surface after a finger drag
-        press("Yeniden ölç"); shot()                             # re-measure heats the bed: confirmation first
+        press("Kalibrasyon"); shot()                             # 25 settings > calibration
+        press("Tabla haritası"); shot()                          # 26 bed mesh: badge + 3D surface
+        app.bed_mesh_drag(35.0, 50.0, final=True); shot()        # 27 the same surface after a finger drag
+        press("Yeniden ölç"); shot()                             # 28 re-measure: confirmation first
         press("Vazgeç")
+        app.back()
+        press("Yazıcı kalibrasyonu"); shot()                     # 29 automatic calibration: choose the steps
+        press("Hepsini başlat"); shot()                          # 30 confirmation before anything heats
+        press("Vazgeç")
+        app.back()
+        app.back()
+        press("Ekran"); shot()                                   # 31 settings > screen
+        press("Parlaklık ve uyku"); shot()                       # 32 brightness and sleep
+        app.back()
+        press("Tema"); shot()                                    # 33 theme picker
+        app.back()
+        press("Ses"); shot()                                     # 34 sound
+        app.back()
+        press("Dil / Language"); shot()                          # 35 language picker
+        app.back()
+        press("Ekranı kalibre et"); shot()                       # 36 touch calibration intro
+        press("Kalibrasyonu başlat"); shot()                     # 37 touch calibration corner 1/4
+        for rx, ry in ((401, 210), (401, 49), (83, 210), (83, 49)):
+            app.record_calibration_tap(rx, ry)
+        shot()                                                   # 38 touch calibration centre verify
+        app.record_calibration_verify(136, 240); shot()          # 39 touch calibration confirm (15 s)
+        press("Vazgeç")
+        app.back()
+        press("Wi-Fi"); shot()                                   # 40 wifi list
+        press("Ev_5G", "a", "b", "c"); shot()                    # 41 qwerty keyboard
+        press("Vazgeç")
+        press("AtolyeWiFi"); shot()                              # 42 wifi network detail
+        app.back()
+        app.back()
+        press("Bakım ve geçmiş"); shot()                         # 43 settings > maintenance and history
+        press("Baskı geçmişi"); shot()                           # 44 history list + totals
+        app.open("history_detail", printer.history_jobs[0]["job_id"]); shot()  # 45 history detail
+        app.back()
+        app.back()
+        press("Olay geçmişi"); shot()                            # 46 event log
+        app.back()
+        press("Bakım"); shot()                                   # 47 maintenance reminders
+        app.back()
+        press("Cold pull", "PLA", "İleri"); ticks(9); shot()     # 48 cold pull wizard: heating
+        app.end_wizard(cancelled=True)
+        app.back()
+        press("Gelişmiş"); shot()                                # 49 settings > advanced
+        press("Sınırlar"); shot()                                # 50 limits: categories
+        press("Sıcaklık"); shot()                                # 51 limits: one category
+        app.back()
         app.back()
         app.refresh_sysinfo = lambda: None                       # the fake Moonraker has no proc_stats
         app.sysinfo = {"cpu": 41.0, "uptime": 9645, "cpu_temp": None, "mem_total_kb": 217876, "mem_used_kb": 111580,
@@ -124,46 +168,15 @@ def render_sheet(lang, out_path, pages_dir=None):
                        "moonraker_mem": "51000 kB",
                        "mcus": [{"label": "Ana kart", "load": 1.0, "rtt_ms": 1.0, "retransmit": 9, "invalid": 0},
                                 {"label": "Nozul kartı", "load": 0.9, "rtt_ms": 1.2, "retransmit": 9, "invalid": 0}]}
-        press("Sistem izleme"); shot()                           # tools: system status
+        press("Sistem izleme"); shot()                           # 52 system monitor
         app.back()
-        printer.status["extruder"]["target"] = 0.0
-        ticks(40)
-        press("Cold pull", "PLA", "İleri"); ticks(9); shot()     # wizard: heating
-        ticks(20); app.refresh()
-        press("İleri", "İleri"); ticks(20); shot()               # wizard: cooling
-        app.end_wizard(cancelled=True)
-        press("Ayar"); shot()                                    # settings
-        press("Ekran"); shot()                                   # display sleep & brightness
         app.back()
-        press("Ses"); shot()                                     # sound / beeper settings
+        press("Sistem"); shot()                                  # 53 system: versions, restart, E-stop
+        press("Güncelleme"); shot()                              # 54 updates
         app.back()
-        press("Güncelleme"); shot()                              # updates info
-        app.back()
-        press("Sistem"); shot()                                  # restart / stock mode
-        app.back()
-        press("Dil / Language"); shot()                          # language picker
-        app.back()
-        press("Ekranı kalibre et"); shot()                       # calibration intro
-        press("Kalibrasyonu başlat"); shot()                     # calibration corner 1/4
-        for rx, ry in ((401, 210), (401, 49), (83, 210), (83, 49)):
-            app.record_calibration_tap(rx, ry)
-        shot()                                                   # calibration center verify
-        app.record_calibration_verify(136, 240); shot()          # calibration confirm (15s)
+        assert app.press("", icon="stop"); shot()                # 55 E-stop confirmation
         press("Vazgeç")
-        press("Wi-Fi"); shot()                                   # wifi list
-        press("Ev_5G", "a", "b", "c"); shot()                    # qwerty keyboard
-        press("Vazgeç")
-        press("AtolyeWiFi"); shot()                              # wifi network detail
         app.back()
-        app.back()
-        press("Sınırlar"); shot()                                # limits 0
-        assert app.press("", icon="next"); shot()                # limits 1
-        assert app.press("", icon="next"); shot()                # limits 2
-        assert app.press("", icon="next"); shot()                # limits 3
-        assert app.press("", icon="next"); shot()                # limits 4 (ACE Isı ve Besleme)
-        assert app.press("", icon="next"); shot()                # limits 5 (ACE Algılama)
-        assert app.press("", icon="stop"); shot()                # E-stop confirmation
-        press("Vazgeç")
 
         rows = -(-len(shots) // COLUMNS)
         sheet = Image.new("RGB", (COLUMNS * (WIDTH + 10) + 10, rows * (HEIGHT + 10) + 10), (70, 70, 74))
@@ -171,22 +184,125 @@ def render_sheet(lang, out_path, pages_dir=None):
             sheet.paste(image, (10 + (i % COLUMNS) * (WIDTH + 10), 10 + (i // COLUMNS) * (HEIGHT + 10)))
         os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
         sheet.save(out_path)
+        for extra_path in extra_out_paths:
+            os.makedirs(os.path.dirname(extra_path) or ".", exist_ok=True)
+            sheet.save(extra_path)
         if pages_dir:
             os.makedirs(pages_dir, exist_ok=True)
             for i, image in enumerate(shots):
                 image.save(os.path.join(pages_dir, "%02d.png" % (i + 1)), optimize=True)
-        print("%s: %d ekran -> %s" % (lang, len(shots), out_path))
+        print("%s [%s]: %d ekran -> %s" % (lang, chosen_theme, len(shots), out_path))
     finally:
+        theme.apply_theme(theme.DEFAULT_THEME)
+        httpd.shutdown()
+        httpd.server_close()
+        tmp_home.cleanup()
+
+
+def contact_sheet(directory, out_path, columns=5):
+    """All PNGs of `directory` side by side in one picture (stale sheets cannot outlive their screens)."""
+    names = sorted(name for name in os.listdir(directory) if name.endswith(".png"))
+    images = [Image.open(os.path.join(directory, name)) for name in names]
+    rows = -(-len(images) // columns)
+    sheet = Image.new("RGB", (columns * (WIDTH + 8) + 8, rows * (HEIGHT + 8) + 8), (70, 70, 74))
+    for i, image in enumerate(images):
+        sheet.paste(image, (8 + (i % columns) * (WIDTH + 8), 8 + (i // columns) * (HEIGHT + 8)))
+    sheet.save(out_path)
+
+
+def render_calibration(lang, out_dir, theme_name=None):
+    """Home, Settings and every state of Settings > Yazıcı kalibrasyonu as separate PNGs in `out_dir`."""
+    chosen_theme = theme.normalize_theme(theme_name) if theme_name else theme.DEFAULT_THEME
+    printer = FakePrinter()
+    httpd = serve(printer, simulate=False)
+    tmp_home = tempfile.TemporaryDirectory()
+    held = []  # the long macro runs on its own thread on the printer; here it ends when this script says so
+    clock = [1000.0]
+    try:
+        app = App(
+            Moonraker("127.0.0.1", httpd.server_address[1]),
+            wifi=FakeWifiManager(),
+            lang=lang,
+            rinkhals_home=tmp_home.name,
+            theme_name=chosen_theme,
+            run_urgent=held.append,
+            clock_fn=lambda: clock[0],
+        )
+        app.extrusion_lock = False
+        os.makedirs(out_dir, exist_ok=True)
+        saved = []
+
+        def shot(name):
+            app.notify("", 0)
+            app.refresh()
+            path = os.path.join(out_dir, name + ".png")
+            render(app.layout()).save(path)
+            saved.append(path)
+
+        def press(*texts):
+            for text in texts:
+                assert app.press(i18n.tr(text, lang)), "%s: %r" % (lang, text)
+            app.refresh()
+
+        app.refresh()
+        shot("01-home")
+        press("Ayarlar"); shot("02-settings")
+        press("Kalibrasyon"); shot("02b-calibration-group")
+        press("Yazıcı kalibrasyonu"); shot("03-calibration-select")
+        press("Hepsini başlat"); shot("04-calibration-confirm")
+        press("Başlat")
+        printer.status["extruder"].update(target=230.0, temperature=150.0)
+        clock[0] += 95
+        shot("05-calibration-running-pid")
+        printer.status["extruder"].update(target=0.0, temperature=24.0)
+        printer.status["heater_bed"].update(target=60.0, temperature=60.0)
+        printer.respond("// OK_CAL_MESH: probing")
+        clock[0] += 1500
+        app.refresh()
+        clock[0] += 3
+        app.refresh()
+        shot("06-calibration-running-mesh")
+        press("Durdur"); shot("07-calibration-stop-confirm")
+        press("Devam")
+        held.pop(0)()
+        shot("08-calibration-done")
+        press("Bitir")
+        app.select_tab("settings")
+        press("Kalibrasyon", "Yazıcı kalibrasyonu")
+        printer.save_on_finish = False  # a macro that leaves SAVE_CONFIG to the caller: the "Kaydet" screen
+        app.cal_start(("pid_nozzle",))
+        held.pop(0)()
+        shot("09-calibration-done-unsaved")
+        press("Sonra")
+        printer.cal_macros = []
+        app.state.settings = {}
+        app.select_tab("settings")
+        press("Kalibrasyon")
+        shot("10-settings-no-macros")
+        print("%s [%s]: %d Kalibrasyon ekranı -> %s" % (lang, chosen_theme, len(saved), out_dir))
+    finally:
+        theme.apply_theme(theme.DEFAULT_THEME)
         httpd.shutdown()
         httpd.server_close()
         tmp_home.cleanup()
 
 
 def main():
-    # --pages also writes every screen as its own PNG (preview/pages_<lang>/NN.png)
+    if "--calibration" in sys.argv[1:]:
+        for lang in i18n.language_codes():
+            render_calibration(lang, "preview/calibration_" + lang)
+            contact_sheet("preview/calibration_" + lang, "preview/calibration_%s_sheet.png" % lang)
+        return
+    # One contact sheet per theme and language: preview/sheet_<theme>_<lang>.png.
+    # --pages also writes every screen as its own PNG (preview/pages_<theme>_<lang>/NN.png).
     pages = "--pages" in sys.argv[1:]
-    render_sheet("tr", "preview/sheet.png", "preview/pages_tr" if pages else None)
-    render_sheet("en", "preview/sheet_en.png", "preview/pages_en" if pages else None)
+    for theme_name in theme.theme_codes():
+        for lang in i18n.language_codes():
+            render_sheet(
+                lang, "preview/sheet_%s_%s.png" % (theme_name, lang),
+                "preview/pages_%s_%s" % (theme_name, lang) if pages else None,
+                theme_name=theme_name,
+            )
 
 
 if __name__ == "__main__":

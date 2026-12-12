@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Web panel for running an Anycubic ACE Pro without a printer.
 
-    python3 server.py                    # http://127.0.0.1:8090, port auto-detected
+    python3 server.py                    # http://127.0.0.1:8890, port auto-detected
     python3 server.py --host 0.0.0.0     # reachable from the LAN (an access key is required, see below)
     python3 server.py --port /dev/ttyACM0
     python3 server.py --fake             # try the panel with a software ACE
@@ -266,7 +266,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--port", help="serial device (default: auto-detect a ttyACM named ACE)")
     parser.add_argument("--host", default="127.0.0.1", help="listen address (default: 127.0.0.1)")
-    parser.add_argument("--http-port", type=int, default=8090)
+    parser.add_argument("--http-port", type=int, default=8890)
     parser.add_argument("--access-key", help="API access key (required for non-loopback --host; generated if absent)")
     parser.add_argument(
         "--config",

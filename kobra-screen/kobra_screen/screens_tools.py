@@ -1,42 +1,8 @@
-"""Tools grid, limits, wizard, events, maintenance and updates pages."""
+"""Limits (category menu and pages), wizard, events, maintenance, updates and system-monitor pages."""
 
-from . import i18n, limits, tracker, wizards
+from . import i18n, limits, tracker
 from .screens_common import EVENTS_PER_PAGE, _format_date, blank, duration, section
 from .widgets import Bar, Button, Card, Col, Icon, Label, Ring, Row, Rule, Spacer
-
-
-def tools(app):
-    """Equal tiles in two columns; one text size for all so labels line up and never wrap."""
-    order = ("cold_pull", "clean", "load", "unload", "level", "zoffset", "pid", "shaper")
-    locked = bool(app.heating_lock)
-    tiles = []
-    for key in order:
-        w = wizards.WIZARDS[key]
-        is_locked = locked and app.wizard_heats(key)
-        tiles.append(Button(
-            app.tr_short(w.name),
-            app.when(app.idle and not is_locked, lambda key=key: app.start_wizard(key)),
-            "card",
-            icon="lock" if is_locked else w.icon,
-            align="left",
-            size="small",
-        ))
-    due = app.due_maintenance_items()
-    maint_lbl = (app.tr("Bakım (%d)") % len(due)) if due else app.tr("Bakım")
-    tiles.append(Button(app.tr("Baskı geçmişi"), lambda: app.open("history"), "card", icon="time",
-                        align="left", size="small"))
-    tiles.append(Button(app.tr("Olay geçmişi"), lambda: app.open("events"), "card", icon="info",
-                        align="left", size="small"))
-    tiles.append(Button(maint_lbl, lambda: app.open("maintenance"), "active" if due else "card",
-                        icon="warning" if due else "heal", align="left", size="small"))
-    tiles.append(Button(app.tr("Tabla haritası"), lambda: app.open("bed_mesh"), "card", icon="level",
-                        align="left", size="small"))
-    tiles.append(Button(app.tr("Sistem izleme"), lambda: app.open("sysinfo"), "card", icon="chart",
-                        align="left", size="small"))
-    if len(tiles) % 2:
-        tiles.append(Spacer())  # keep an odd last tile the same width as the others
-    tool_rows = [Row(46, tiles[i:i + 2]) for i in range(0, len(tiles), 2)]
-    return [Card(tool_rows, color="bg", border=None, radius=0, pad=0, gap=5)]
 
 
 def limits_page(app, arg):
@@ -139,34 +105,31 @@ def limits_page(app, arg):
         ])
         return Card([section(app.tr(title)), Rule(), toggle_row] + [spec_row(s) for s in specs], pad=6, gap=3)
 
-    # Page 0: temperature
-    page0 = [Card([section(app.tr("Sıcaklık")), Rule()] + [spec_row(s) for s in limits.TEMP_LIMITS], pad=6, gap=3)]
-
-    # Page 1: motion + LeviQ3 (if loaded)
-    page1 = [Card([section(app.tr("Hareket")), Rule()] + [spec_row(s) for s in limits.MOTION_LIMITS], pad=6, gap=3)]
+    # Categories: the menu lists them, each one is a page of its own (arg = key)
+    page_temp = [Card([section(app.tr("Sıcaklık")), Rule()] + [spec_row(s) for s in limits.TEMP_LIMITS], pad=6, gap=3)]
+    page_motion = [Card([section(app.tr("Hareket")), Rule()] + [spec_row(s) for s in limits.MOTION_LIMITS],
+                        pad=6, gap=3)]
     if "leviq3" in app.state.settings:
-        page1.append(Card([section("LeviQ3"), Rule()] + [spec_row(s) for s in limits.LEVIQ3_LIMITS], pad=6, gap=3))
-
-    pages = [
-        page0,
-        page1,
-        [verify_card("Nozul ısı denetimi", "verify_heater extruder", limits.VERIFY_EXTRUDER_LIMITS, "Nozul")],
-        [verify_card("Tabla ısı denetimi", "verify_heater heater_bed", limits.VERIFY_BED_LIMITS, "Tabla")],
+        page_motion.append(Card([section("LeviQ3"), Rule()] + [spec_row(s) for s in limits.LEVIQ3_LIMITS],
+                                pad=6, gap=3))
+    categories = [
+        ("temp", "Sıcaklık", "Nozul, tabla, kabin", "thermo", page_temp),
+        ("motion", "Hareket", "Hız, ivme, LeviQ3", "move", page_motion),
+        ("verify_ext", "Nozul ısı denetimi", "Isıtıcı koruması", "nozzle",
+         [verify_card("Nozul ısı denetimi", "verify_heater extruder", limits.VERIFY_EXTRUDER_LIMITS, "Nozul")]),
+        ("verify_bed", "Tabla ısı denetimi", "Isıtıcı koruması", "bed",
+         [verify_card("Tabla ısı denetimi", "verify_heater heater_bed", limits.VERIFY_BED_LIMITS, "Tabla")]),
     ]
-    for title, group in (("ACE Isı ve Besleme", limits.ACE_FEED_LIMITS), ("ACE Algılama", limits.ACE_SENSE_LIMITS)):
+    for key, title, group in (("ace_feed", "ACE Isı ve Besleme", limits.ACE_FEED_LIMITS),
+                              ("ace_sense", "ACE Algılama", limits.ACE_SENSE_LIMITS)):
         loaded_specs = [spec for spec in group if spec.section in app.state.settings]
         if loaded_specs:
-            pages.append([Card([section(app.tr(title)), Rule()] + [spec_row(s) for s in loaded_specs], pad=6, gap=3)])
-    app.limit_page = max(0, min(app.limit_page, len(pages) - 1))
-    rows = list(pages[app.limit_page])
+            categories.append((key, title, "ACE Pro", "spool", [Card(
+                [section(app.tr(title)), Rule()] + [spec_row(s) for s in loaded_specs], pad=6, gap=3)]))
+    chosen = next((c for c in categories if c[0] == arg), None)
 
-    # Keep bottom controls visually anchored across shorter pages too.
     has_overrides = bool(app.limits_overrides) or app.limits_file_exists
     pending = app.limits_pending()
-
-    def turn(delta):
-        app.limit_page += delta
-        app.dirty = True
 
     def confirm_reset():
         app.confirm(app.tr("Tüm özel sınırlar silinip varsayılanlara dönülsün mü?"), app.reset_limits, "danger")
@@ -175,19 +138,22 @@ def limits_page(app, arg):
         app.confirm(app.tr("Değişiklikler için Klipper yeniden başlatılsın mı?"),
                     lambda: app.do(app.restart_klipper, app.tr("Klipper yeniden başlatıldı")), "primary")
 
-    if len(rows) == 1:
-        rows.append(blank(20))
     can_reset = recoverable and (has_overrides or not app.ready)
-    rows.append(Row(44, [
+    footer = Row(44, [
         Button(app.tr("Varsayılana dön"), app.when(can_reset, confirm_reset), "outline_danger"),
         Button(app.tr("Yeniden başlat"), app.when(recoverable, confirm_restart), "primary" if pending else "normal"),
-    ]))
-    rows.append(Row(44, [
-        Button("", app.when(app.limit_page > 0, lambda: turn(-1)), icon="prev"),
-        Label("%d / %d" % (app.limit_page + 1, len(pages)), size="med", color="muted", align="center"),
-        Button("", app.when(app.limit_page < len(pages) - 1, lambda: turn(1)), icon="next"),
-    ]))
-    return [Card(rows, color="bg", border=None, radius=0, pad=0, gap=4)]
+    ])
+    if chosen is not None:
+        rows = list(chosen[4])
+        if len(rows) == 1:
+            rows.append(blank(20))
+        rows.append(footer)
+        return [Card(rows, color="bg", border=None, radius=0, pad=0, gap=4)]
+    rows = [Row(46, [Button(app.tr(title), lambda k=key: app.open("limits", k), "card", icon=icon,
+                            align="left", right_icon="next", sub=app.tr(sub))])
+            for key, title, sub, icon, _ in categories]
+    rows.append(footer)
+    return [Card(rows, color="bg", border=None, radius=0, pad=0, gap=6)]
 
 
 def wizard(app, arg):

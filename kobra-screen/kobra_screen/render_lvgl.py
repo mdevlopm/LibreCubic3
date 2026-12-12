@@ -15,6 +15,7 @@ from .lvgl_sys import (_WATCHDOG_SH, _default_state, _enum_val, _find_pids, _fin
                        COEXIST_CHECK_ACTIVE_SEC, COEXIST_CHECK_YIELDED_SEC, MAX_PRESS_SYNC_DEFER_SEC, BACKLIGHT_PATH,
                        KOBRA_PID_FILE, KOBRA_HEARTBEAT_FILE, DEFAULT_HANG_TIMEOUT, WIDTH, parse_screen_config,
                        parse_touch_options, read_max_backlight, set_backlight_percent)
+from . import theme
 from .lvgl_widgets import _LvglWidgetsMixin, _MeshState
 from .touch_cal import (RawEvdevReader, lv_rotation_degrees, reset_touch_config, save_touch_config)
 from .touch_debug import TouchDebug, enabled as touch_debug_enabled
@@ -138,6 +139,7 @@ class LvglScreen(_LvglWidgetsMixin):
         self._plain(self.root, 0, 0, WIDTH, HEIGHT)
         self.root.set_style_bg_color(color("bg"), _default_state())
         lv.screen_load(self.root)
+        self._rendered_theme = theme.current_theme()
         self.shape = None
         self.objects = []
         self._widget_keys = []
@@ -748,7 +750,7 @@ class LvglScreen(_LvglWidgetsMixin):
 
 # Re-export key symbols for backward compatibility
 from .lvgl_sys import (RINKHALS_ROOT, RINKHALS_UI, LOCAL_FONTS, FONT_CANDIDATES, ICON_FONT_CANDIDATES,
-                       DEFAULT_FBDEV, DEFAULT_EVDEV, DEFAULT_DPI, TOUCH_CALIBRATION, MODEL_TOUCH_CALIBRATIONS,
+                       DEFAULT_FBDEV, DEFAULT_EVDEV, DEFAULT_INPUT_DEVICES_PATH, DEFAULT_DPI, TOUCH_CALIBRATION, MODEL_TOUCH_CALIBRATIONS,
                        MODEL_DPIS, DEFAULT_INDEV_READ_PERIOD_MS, DEFAULT_SCROLL_LIMIT, DEFAULT_EXT_CLICK_AREA,
                        MAIN_LOOP_SLEEP_SEC, IDLE_LOOP_SLEEP_SEC, IDLE_SLEEP_MIN_SEC, IDLE_SLEEP_MAX_SEC,
                        ACTIVE_TOUCH_WINDOW_SEC, HOUSEKEEPING_INTERVAL_SEC, COEXIST_CHECK_ACTIVE_SEC,
@@ -756,7 +758,8 @@ from .lvgl_sys import (RINKHALS_ROOT, RINKHALS_UI, LOCAL_FONTS, FONT_CANDIDATES,
                        KOBRA_HEARTBEAT_FILE, DEFAULT_HANG_TIMEOUT, PNG_SIGNATURE, RADIUS_CIRCLE,
                        LV_PART_MAIN, LV_PART_INDICATOR, LV_PART_KNOB, LV_PART_ITEMS, LV_CHART_POINT_NONE,
                        _WATCHDOG_SH, _part_indicator, _part_knob, _default_state, _text_align, color,
-                       _enum_val, parse_calibration_str, _parse_bool, _load_touch_config, parse_screen_config,
+                       _enum_val, parse_calibration_str, _parse_bool, _load_touch_config, find_touch_device,
+                       parse_screen_config,
                        parse_touch_options, _matches_process_name, _find_pids_multi, _find_pids, _pid_state,
                        _signal_pids, read_max_backlight, set_backlight_percent, _wake_backlight, _is_valid_png,
                        parse_raw_evdev_packet, _evdev_packet_size, _install_signal_stop)

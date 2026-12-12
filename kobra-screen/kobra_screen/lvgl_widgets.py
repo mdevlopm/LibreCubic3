@@ -2,14 +2,14 @@
 
 import sys
 
-from . import bed_mesh
+from . import bed_mesh, theme
 from .lvgl_sys import (_default_state, _enum_val, _is_valid_png, _lv, _part_indicator, _part_knob, _text_align,
                        color, DEFAULT_EXT_CLICK_AREA, FONT_FILE, FONT_SIZES, ICON_FONT_FILE, ICON_SIZES, ICONS,
                        LV_CHART_POINT_NONE, LV_PART_INDICATOR, LV_PART_ITEMS, LV_PART_KNOB, RADIUS_CIRCLE)
-from .theme import COLORS
+from .theme import COLORS, STYLE
 from .widgets import (DOT_SIZE, HEIGHT, WIDTH, Bar, Button, Chart, Crosshair, Icon, Label, MeshSurface, Panel,  # noqa: F401
                       Picture, Ring, Rule, text_width, button_border, button_border_width,
-                      button_dot_radius, button_fill, button_icon_color, button_icon_size, button_label,
+                      button_dot_radius, estop_colors, button_fill, button_icon_color, button_icon_size, button_label,
                       button_parts, button_radius, button_sub_label, button_text_color,
                       label_unit_size, swatch_check_color)
 
@@ -143,6 +143,7 @@ class _LvglWidgetsMixin:
                 getattr(widget, "path", None), getattr(widget, "radius", None),
                 getattr(widget, "kind", None) == "tab_active",
                 getattr(widget, "kind", None) == "estop",
+                getattr(widget, "kind", None) == "estop" and bool(getattr(widget, "ring", False)),
                 isinstance(widget, Panel) and widget.action is not None,
                 widget.point_count if isinstance(widget, Chart) else None,
                 tuple(c for _, c, _ in widget.series) if isinstance(widget, Chart) else None,
@@ -173,7 +174,7 @@ class _LvglWidgetsMixin:
     @staticmethod
     def _mesh_key(widget, rot, tilt, w, h):
         return (widget.matrix, int(round(rot)) % 360, int(round(bed_mesh.clamp_tilt(tilt))), int(widget.z_scale),
-                int(w), int(h))
+                int(w), int(h), theme.current_theme())
 
     def _mesh_state_of(self, image):
         ptr = getattr(image, "_pointer", None)
@@ -342,17 +343,18 @@ class _LvglWidgetsMixin:
                 button.rim = self._box(button, (item.w - 26) / 2.0, (item.h - 26) / 2.0, 26, 26)
                 button.rim.set_style_radius(RADIUS_CIRCLE, default)
                 button.rim.set_style_bg_opa(lv.OPA.COVER, default)
-                button.rim.set_style_bg_color(color("danger"), default)
+                rim_fill, rim_line = estop_colors(widget)
+                button.rim.set_style_bg_color(color(rim_fill), default)
                 button.rim.set_style_border_width(1, default)
-                button.rim.set_style_border_color(color("danger_border"), default)
+                button.rim.set_style_border_color(color(rim_line), default)
                 button.glyph = self._glyph(button, item.w / 2.0, item.h / 2.0, button_icon_size(item))
                 button.glyph.set_text(chr(ICONS[widget.icon or "stop"]))
                 self._bind_click(button, index)
                 return button
             if widget.kind == "tab_active":
-                bar_w = min(32, max(16, item.w - 16))
-                button.tab_bar = self._box(button, (item.w - bar_w) / 2.0, 0, bar_w, 3)
-                button.tab_bar.set_style_radius(2, default)
+                bar_w = min(STYLE["tab_bar_width"], max(16, item.w - 16))
+                button.tab_bar = self._box(button, (item.w - bar_w) / 2.0, 0, bar_w, STYLE["tab_bar_height"])
+                button.tab_bar.set_style_radius(STYLE["tab_bar_radius"], default)
                 button.tab_bar.set_style_bg_opa(lv.OPA.COVER, default)
                 button.tab_bar.set_style_bg_color(color("accent"), default)
             if box:
@@ -360,9 +362,9 @@ class _LvglWidgetsMixin:
                 if widget.sub:
                     top = by + (bh - 40) / 2.0
                     main_size, main_text, sub_text = button_sub_label(item, bw)
-                    button.sub_label = self._text(button, (bx, top, bw, 19), "small", widget.align, clip=True)
-                    button.text_label = self._text(button, (bx, top + 18, bw, 22), main_size, widget.align,
+                    button.text_label = self._text(button, (bx, top, bw, 22), main_size, widget.align,
                                                    clip=True)
+                    button.sub_label = self._text(button, (bx, top + 21, bw, 19), "small", widget.align, clip=True)
                     button.display_text, button.display_sub = main_text, sub_text
                     button.fit_size = main_size
                 else:
@@ -422,8 +424,9 @@ class _LvglWidgetsMixin:
             arc.set_bg_angles(0, 360)
             arc.set_rotation(270)
             arc.set_range(0, 1000)
-            arc.set_style_arc_width(7, default)
-            arc.set_style_arc_width(7, _part_indicator())
+            rw = STYLE["ring_width"]
+            arc.set_style_arc_width(rw, default)
+            arc.set_style_arc_width(rw, _part_indicator())
             arc.set_style_arc_color(color("track"), default)
             arc.set_style_bg_opa(lv.OPA.TRANSP, _part_knob())
             if widget.sub:
@@ -650,6 +653,10 @@ class _LvglWidgetsMixin:
             if widget.kind == "estop":
                 if obj.glyph:
                     obj.glyph.set_style_text_color(color(button_icon_color(widget)), default)
+                if obj.rim:
+                    rim_fill, rim_line = estop_colors(widget)
+                    obj.rim.set_style_bg_color(color(rim_fill), default)
+                    obj.rim.set_style_border_color(color(rim_line), default)
                 return
             t_color = color(button_text_color(widget))
             i_color = color(button_icon_color(widget))
@@ -664,10 +671,10 @@ class _LvglWidgetsMixin:
                 obj.glyph.set_style_text_color(i_color, default)
             if obj.r_glyph:
                 obj.r_glyph.set_style_text_color(
-                    color("tertiary" if widget.action is not None else "disabled_text"), default)
+                    color("icon_chevron" if widget.action is not None else "disabled_text"), default)
             if obj.toggle_track:
-                t_bg = "disabled" if widget.action is None else ("accent" if widget.toggle else "border_default")
-                k_bg = "disabled_text" if widget.action is None else ("text" if widget.toggle else "muted")
+                t_bg = "disabled" if widget.action is None else ("accent" if widget.toggle else "toggle_off_track")
+                k_bg = "disabled_text" if widget.action is None else ("toggle_knob_on" if widget.toggle else "muted")
                 obj.toggle_track.set_style_bg_color(color(t_bg), default)
                 obj.toggle_knob.set_pos(21 if widget.toggle else 3, 3)
                 obj.toggle_knob.set_style_bg_color(color(k_bg), default)
@@ -840,6 +847,11 @@ class _LvglWidgetsMixin:
         return ()
 
     def sync(self, placed):
+        cur_theme = theme.current_theme()
+        if getattr(self, "_rendered_theme", None) != cur_theme:
+            self.root.set_style_bg_color(color("bg"), _default_state())
+            self.shape = None
+            self._rendered_theme = cur_theme
         shape = tuple(self._shape(item) for item in placed)
         if shape != self.shape:
             self._click_map.clear()

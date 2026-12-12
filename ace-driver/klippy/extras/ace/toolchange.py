@@ -18,6 +18,10 @@ from .reporting import emit_error
 # it the print pauses with a Retry dialog instead of blocking for minutes.
 SPOOL_READY_WAIT_S = 15.0
 
+# Default Kobra 3 sensor-to-nozzle path length. Installations may configure the
+# measured path length; loading extrusion beyond it counts as purge already made.
+SENSOR_TO_NOZZLE_PATH_MM = 50.0
+
 def toolchange_in_progress_guard(method):
     """
     Decorator: Increment/decrement toolchange depth counter.
@@ -41,6 +45,12 @@ class ToolchangeOrchestrator:
 
     def __init__(self, manager):
         self.manager = manager
+
+    def _reset_toolchange_purge_defaults(self):
+        """Reset one-shot ACE_SET_PURGE_AMOUNT overrides back to config defaults."""
+        mgr = self.manager
+        mgr.toolchange_purge_length = mgr.default_color_change_purge_length
+        mgr.toolchange_purge_speed = mgr.default_color_change_purge_speed
 
     def _turn_off_heater_if_idle(self):
         """
@@ -232,7 +242,19 @@ class ToolchangeOrchestrator:
                         f"ACE: Target tool T{target_tool} inventory temp: {target_temp}°C"
                     )
 
-        if (toolhead_sensor or rdm_sensor) and (filament_pos == FILAMENT_STATE_BOWDEN):
+        # Unknown filament in the path: nothing is recorded as loaded (current_tool == -1)
+        # but a sensor sees filament. This is what a print start finds after a crash, a power
+        # loss, a manual feed or a failed unload. The new tool must NEVER be pushed on top of
+        # it, whatever filament_pos says (a stale 'nozzle' used to skip the unload).
+        unknown_filament = current_tool < 0 and (toolhead_sensor or rdm_sensor)
+
+        if (toolhead_sensor or rdm_sensor) and (filament_pos == FILAMENT_STATE_BOWDEN or unknown_filament):
+            if unknown_filament:
+                mgr.gcode.respond_info(
+                    f"ACE: UNKNOWN FILAMENT - no tool is recorded as loaded (T{current_tool}) but a "
+                    f"sensor sees filament (state='{filament_pos}'). Pulling it back (slot order is a guess, "
+                    f"checked by the sensors) before loading T{target_tool}."
+                )
             mgr.gcode.respond_info(
                 f"ACE: PLAUSIBILITY MISMATCH - Sensors show filament present "
                 f"but state='{filament_pos}'. Performing smart_unload to clear path. May help or not..."
@@ -246,8 +268,16 @@ class ToolchangeOrchestrator:
             # nozzle is already above min_extrude_temp.
             mgr._ensure_hot_for_recovery_unload(current_tool, target_temp)
 
-            success = mgr.smart_unload(tool_index=current_tool if current_tool >= 0 else -1, keep_heater=True)
+            unload_kwargs = {"safe_unknown": True} if (unknown_filament and not mgr.has_rdm_sensor()) else {}
+            success = mgr.smart_unload(tool_index=current_tool if current_tool >= 0 else -1, keep_heater=True,
+                                       **unload_kwargs)
             if not success:
+                if unknown_filament:
+                    raise Exception(
+                        "Failed to clear filament path - plausibility check failed: unknown filament "
+                        "is in the nozzle/extruder and no ACE slot could be identified. Remove it by "
+                        "hand (heat the nozzle, pull the filament out), then start again."
+                    )
                 raise Exception("Failed to clear filament path - plausibility check failed")
             # Reset extruder state after emergency unload — the cycling path
             # (Case 2/3) has no G92 E0 cleanup unlike the normal unload path.
@@ -256,6 +286,15 @@ class ToolchangeOrchestrator:
             mgr.gcode.run_script_from_command("G92 E0")
             mgr.gcode.run_script_from_command("M400")
             current_tool = -1
+            if unknown_filament and not mgr.has_rdm_sensor():
+                # The only sensor left is the nozzle one: it is empty now, but nothing proves WHICH slot
+                # the filament came from (the first slot tried clears it) or that the tube is free. A wrong
+                # guess leaves the old filament in the tube and loading would push the new one on top of it.
+                raise Exception(
+                    "Unknown filament was pulled out of the nozzle, but the slot it came from could not be "
+                    "verified (this printer has no path sensor). Check the tube and the ACE for left-over "
+                    "filament, then start again. Nothing was loaded."
+                )
 
         if not toolhead_sensor and rdm_sensor and (filament_pos == FILAMENT_STATE_SPLITTER):
             mgr.gcode.respond_info(
@@ -325,6 +364,8 @@ class ToolchangeOrchestrator:
                             )
                             target_ace._enable_feed_assist(target_local_slot)
 
+                    if target_tool >= 0:
+                        self._reset_toolchange_purge_defaults()
                     return f"Tool {target_tool} (already loaded)"
                 else:
                     # State says loaded but sensor is EMPTY - state is WRONG
@@ -357,6 +398,8 @@ class ToolchangeOrchestrator:
                     "ACE: Toolhead sensor triggered - filament present. Correcting state to 'nozzle'"
                 )
                 mgr.state.set("ace_filament_pos", FILAMENT_STATE_NOZZLE)
+                if target_tool >= 0:
+                    self._reset_toolchange_purge_defaults()
                 return f"Tool {target_tool} (state corrected)"
             else:
                 # Again path check, if RDM sensor exists it will be used there as well
@@ -546,20 +589,41 @@ class ToolchangeOrchestrator:
             else:
                 purge_length = toolchange_purge_length
 
-            final_purge_length = purge_length * mgr.purge_multiplier
+            raw_purge_length = purge_length * mgr.purge_multiplier
             if not mgr.toolhead_extrusion_allowed:
                 final_purge_length = 0.0
+                excess_pre_purge = 0.0
+            else:
+                sensor_to_nozzle_path = float(mgr.ace_config.get(
+                    "sensor_to_nozzle_path_length", SENSOR_TO_NOZZLE_PATH_MM
+                ))
+                excess_pre_purge = max(0.0, purged_amount - sensor_to_nozzle_path)
+                final_purge_length = max(0.0, raw_purge_length - excess_pre_purge)
 
-            mgr.gcode.respond_info("ACE: Applying purge multiplier "
-                                   f"{mgr.purge_multiplier:.2f} to purge length {purge_length}mm, "
-                                   f"final purge length: {final_purge_length}mm")
+            if excess_pre_purge > 0.0:
+                mgr.gcode.respond_info(
+                    f"ACE: Applying purge multiplier {mgr.purge_multiplier:.2f} to purge length "
+                    f"{purge_length}mm (raw={raw_purge_length:.1f}mm, deducting "
+                    f"{excess_pre_purge:.1f}mm pre-load excess beyond {sensor_to_nozzle_path:.1f}mm "
+                    f"sensor-to-nozzle path), final purge length: {final_purge_length:.1f}mm"
+                )
+            else:
+                mgr.gcode.respond_info(
+                    f"ACE: Applying purge multiplier {mgr.purge_multiplier:.2f} to purge length "
+                    f"{purge_length}mm, final purge length: {final_purge_length}mm"
+                )
 
-            mgr.gcode.run_script_from_command(
-                f"_ACE_POST_TOOLCHANGE FROM={current_tool} TO={target_tool} "
-                f"PURGELENGTH={final_purge_length} PURGESPEED={toolchange_purge_speed} "
-                f"TARGET_TEMP={target_temp} PURGED_AMOUNT={purged_amount:.1f} "
-                f"PURGE_MAX_CHUNK_LENGTH={mgr.purge_max_chunk_length}"
-            )
+            try:
+                mgr.gcode.run_script_from_command(
+                    f"_ACE_POST_TOOLCHANGE FROM={current_tool} TO={target_tool} "
+                    f"PURGELENGTH={final_purge_length} PURGESPEED={toolchange_purge_speed} "
+                    f"TARGET_TEMP={target_temp} PURGED_AMOUNT={excess_pre_purge:.1f} "
+                    f"PURGE_MAX_CHUNK_LENGTH={mgr.purge_max_chunk_length}"
+                )
+            finally:
+                # Reset one-shot ACE_SET_PURGE_AMOUNT override back to defaults so a
+                # high-purge transition never sticks to subsequent toolchanges.
+                self._reset_toolchange_purge_defaults()
 
             gcode_move.reset_last_position()
             status = f"Tool {current_tool} → {target_tool} (ACE[{target_ace.instance_num}])"

@@ -38,6 +38,9 @@ fail_untouched() {
     log_msg "HATA: $*"
     log_msg "Hiçbir şey değiştirilmedi."
     rm -rf "$STAGE" 2>/dev/null || true
+    if [ -f /useremain/update.swu ] && [ ! -L /useremain/update.swu ]; then
+        rm -f /useremain/update.swu 2>/dev/null || true
+    fi
     beep 300; usleep 300000 2>/dev/null || sleep 1
     beep 300; usleep 300000 2>/dev/null || sleep 1
     beep 300

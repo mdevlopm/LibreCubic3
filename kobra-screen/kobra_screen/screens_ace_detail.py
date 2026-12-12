@@ -1,8 +1,9 @@
 """ACE Pro slot configuration, manual feed and ACE settings sub-pages."""
 
 from .screens_ace import (
-    _ace_disconnected_card, _ace_speeds, _conn_state_tr, _dryer_remain_seconds, _open_ace_limits,
-    _rfid_label, _sensor_tr, _slot_status_tr, _slots, _tangle_protection, dryer,
+    _ace_disconnected_card, _ace_fan_rpm, _ace_speeds, _conn_state_tr, _dryer_remain_seconds,
+    _format_ace_temp, _is_stock_fixed_fan_speed, _open_ace_limits, _rfid_label, _sensor_tr,
+    _slot_status_tr, _slots, _tangle_protection, dryer,
 )
 from .screens_common import SLOT_COLORS, SLOT_COLOR_NAMES, SLOT_MATERIALS, duration, section, segmented
 from .widgets import Button, Card, Col, Label, Row
@@ -221,10 +222,17 @@ def _ace_status_view(app, ace, dry):
     fa_txt = (app.tr("Yuva %d (%s)") % (fa + 1, fa_count)) if fa >= 0 else ((app.tr("kapalı (%s)") % fa_count) if fa_count else app.tr("kapalı"))
     drying = dry.get("status") == "drying"
     remain_sec = _dryer_remain_seconds(dry)
-    dry_txt = (app.tr("aktif · %s° · %s") % (dry.get("target_temp", 0), duration(remain_sec, app.lang))) if drying else app.tr("kapalı")
+    dry_txt = (app.tr("aktif · %s° · %s") % (_format_ace_temp(dry.get("target_temp"), "0"), duration(remain_sec, app.lang))) if drying else app.tr("kapalı")
     hum = ace.get("humidity")
-    cab_txt = "%s°C · %s rpm%s" % (ace.get("temp", "?"), ace.get("fan_speed", 0),
-                                   (" · %s%%" % hum) if hum is not None else "")
+    fan_rpm = _ace_fan_rpm(ace)
+    cab_parts = ["%s°C" % _format_ace_temp(ace.get("temp"))]
+    if fan_rpm is not None:
+        cab_parts.append("%d rpm" % fan_rpm)
+    elif _is_stock_fixed_fan_speed(ace.get("fan_speed")):
+        cab_parts.append(app.tr("sabit"))
+    if hum is not None:
+        cab_parts.append("%s%%" % hum)
+    cab_txt = " · ".join(cab_parts)
     return [
         Card([
             section(app.tr("Donanım"), app.tr("birim #%s") % ace.get("instance", 0)),
@@ -387,7 +395,8 @@ def ace_page(app, arg):
         return select
 
     rows = [segmented([Button(app.tr(title), seg(key), "segment" if app.ace_seg == key else "segment_off")
-                       for title, key in (("Durum", "status"), ("Özellik", "features"), ("İşlem", "ops"))])]
+                       for title, key in (("Durum", "status"), ("Özellik", "features"), ("İşlem", "ops"))],
+                      height=36)]
     if app.ace_seg == "features":
         return rows + _ace_features_view(app, ace)
     if app.ace_seg == "ops":

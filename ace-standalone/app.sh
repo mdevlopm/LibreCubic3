@@ -8,7 +8,9 @@ APP_ROOT=$(dirname "$(realpath "$0")")
 APP_NAME=$(basename "$APP_ROOT")
 APP_LOG=${RINKHALS_LOGS:-/tmp/rinkhals}/app-ace-standalone.log
 PID_FILE=${ACE_STANDALONE_PID_FILE:-/tmp/app-ace-standalone.pid}
+VERIFY_PID_FILE="${PID_FILE}.verify"
 PROC_ROOT=${ACE_PROC_ROOT:-/proc}
+KLIPPER_CONFIG_PRIMARY=${ACE_KLIPPER_CONFIG_PRIMARY:-/userdata/app/gk/printer_data/config/printer.klipper.cfg}
 
 log_err() {
     MSG=$1
@@ -92,6 +94,37 @@ find_port_holder() {
     REAL_DEV=$(realpath "$DEV" 2>/dev/null || echo "$DEV")
     SELF_PID=$$
 
+    PY_HELPER=${PYTHON_BIN:-$(command -v python3 || command -v python)}
+    if [ -n "$PY_HELPER" ]; then
+        "$PY_HELPER" -c '
+import os, sys
+proc_root, real_dev, dev, self_pid = sys.argv[1:5]
+my_pid = str(os.getpid())
+try:
+    entries = os.listdir(proc_root)
+except OSError:
+    sys.exit(1)
+for entry in entries:
+    if not entry.isdigit() or entry == self_pid or entry == my_pid:
+        continue
+    fd_dir = os.path.join(proc_root, entry, "fd")
+    try:
+        fds = os.listdir(fd_dir)
+    except OSError:
+        continue
+    for fd in fds:
+        try:
+            target = os.readlink(os.path.join(fd_dir, fd))
+        except OSError:
+            continue
+        if target == real_dev or target == dev:
+            print(entry)
+            sys.exit(0)
+sys.exit(1)
+' "$PROC_ROOT" "$REAL_DEV" "$DEV" "$SELF_PID" 2>/dev/null
+        return $?
+    fi
+
     for FD in "$PROC_ROOT"/[0-9]*/fd/*; do
         [ -L "$FD" ] || continue
         TARGET=$(readlink "$FD" 2>/dev/null) || continue
@@ -118,18 +151,46 @@ is_vanilla_klipper_enabled() {
     [ -f "$VK_APPS/vanilla-klipper/.enabled" ] || [ -f "$VK_APPS/vanilla-klipper.enabled" ]
 }
 
+# Try Klipper config paths in order:
+# 1) explicit ACE_KLIPPER_CONFIG (when set)
+# 2) readable hint path (e.g. *.cfg argument from klippy cmdline)
+# 3) /userdata/app/gk/printer_data/config/printer.klipper.cfg (Rinkhals bind-mount)
+# 4) ${RINKHALS_HOME:-/useremain/home/rinkhals}/printer_data/config/printer.klipper.cfg (fallback)
+find_ace_in_klipper_configs() {
+    CFG_HINT=$1
+    if [ -n "${ACE_KLIPPER_CONFIG:-}" ]; then
+        if [ -r "$ACE_KLIPPER_CONFIG" ] && grep -qE '^[[:space:]]*\[ace\]|^[[:space:]]*\[include[[:space:]].*ace.*\.cfg' "$ACE_KLIPPER_CONFIG" 2>/dev/null; then
+            printf '%s\n' "$ACE_KLIPPER_CONFIG"
+            return 0
+        fi
+        return 1
+    fi
+    if [ -n "$CFG_HINT" ] && [ -r "$CFG_HINT" ]; then
+        if grep -qE '^[[:space:]]*\[ace\]|^[[:space:]]*\[include[[:space:]].*ace.*\.cfg' "$CFG_HINT" 2>/dev/null; then
+            printf '%s\n' "$CFG_HINT"
+            return 0
+        fi
+        return 1
+    fi
+    CFG_FALLBACK="${RINKHALS_HOME:-/useremain/home/rinkhals}/printer_data/config/printer.klipper.cfg"
+    for CFG_CAND in "$KLIPPER_CONFIG_PRIMARY" "$CFG_FALLBACK"; do
+        [ -r "$CFG_CAND" ] || continue
+        if grep -qE '^[[:space:]]*\[ace\]|^[[:space:]]*\[include[[:space:]].*ace.*\.cfg' "$CFG_CAND" 2>/dev/null; then
+            printf '%s\n' "$CFG_CAND"
+            return 0
+        fi
+    done
+    return 1
+}
+
 # Rinkhals starts apps alphabetically, so ace-standalone runs BEFORE vanilla-klipper, which only launches klippy
 # ~15 s later (launchwrapper). A running-klippy scan alone sees nothing at boot: also refuse when vanilla-klipper is
 # enabled and its config drives the ACE (the two must never share the serial port).
 check_vanilla_enabled_ace_conflict() {
     is_vanilla_klipper_enabled || return 0
-    CFG_ENA=${ACE_KLIPPER_CONFIG:-/userdata/app/gk/printer_data/config/printer.klipper.cfg}
-    [ -r "$CFG_ENA" ] || return 0
-    if grep -qE '^[[:space:]]*\[ace\]|^[[:space:]]*\[include[[:space:]].*ace.*\.cfg' "$CFG_ENA" 2>/dev/null; then
-        log_err "HATA: vanilla-klipper etkin ve ACE sürücüsüyle yapılandırılmış ($CFG_ENA); açılışta klippy bu uygulamadan ~15 sn sonra başlayıp aynı seri portu açar. Önce vanilla-klipper'ı devre dışı bırakın veya [ace] yapılandırmasını kaldırın."
-        return 1
-    fi
-    return 0
+    CFG_ENA=$(find_ace_in_klipper_configs "") || return 0
+    log_err "HATA: vanilla-klipper etkin ve ACE sürücüsüyle yapılandırılmış ($CFG_ENA); açılışta klippy bu uygulamadan ~15 sn sonra başlayıp aynı seri portu açar. Önce vanilla-klipper'ı devre dışı bırakın veya [ace] yapılandırmasını kaldırın."
+    return 1
 }
 
 check_klippy_ace_conflict() {
@@ -145,21 +206,16 @@ check_klippy_ace_conflict() {
         [ -n "$KLIPPY_PID" ] || continue
         kill -0 "$KLIPPY_PID" 2>/dev/null || continue
 
-        CFG_PATH=${ACE_KLIPPER_CONFIG:-}
-        if [ -z "$CFG_PATH" ]; then
-            for ARG in $CMDLINE; do
-                case "$ARG" in
-                    *.cfg) CFG_PATH=$ARG ;;
-                esac
-            done
-        fi
-        CFG_PATH=${CFG_PATH:-/userdata/app/gk/printer_data/config/printer.klipper.cfg}
-        [ -r "$CFG_PATH" ] || continue
+        CMD_CFG=""
+        for ARG in $CMDLINE; do
+            case "$ARG" in
+                *.cfg) CMD_CFG=$ARG ;;
+            esac
+        done
+        CFG_PATH=$(find_ace_in_klipper_configs "$CMD_CFG") || continue
 
-        if grep -qE '^[[:space:]]*\[ace\]|^[[:space:]]*\[include[[:space:]].*ace.*\.cfg' "$CFG_PATH" 2>/dev/null; then
-            log_err "HATA: vanilla-klipper (klippy, PID: $KLIPPY_PID) ACE sürücüsü ile çalışıyor ($CFG_PATH). İki süreç aynı anda ACE'yi süremez; önce vanilla-klipper'ı veya [ace] yapılandırmasını durdurun."
-            return 1
-        fi
+        log_err "HATA: vanilla-klipper (klippy, PID: $KLIPPY_PID) ACE sürücüsü ile çalışıyor ($CFG_PATH). İki süreç aynı anda ACE'yi süremez; önce vanilla-klipper'ı veya [ace] yapılandırmasını durdurun."
+        return 1
     done
     return 0
 }
@@ -269,43 +325,76 @@ start() {
     fi
 
     PYTHONGC=1 PYTHONGCTHRESHOLD="500,5,5" \
-        "$PYTHON_BIN" "$@" >> "$APP_LOG" 2>&1 &
+        "$PYTHON_BIN" "$@" </dev/null >> "$APP_LOG" 2>&1 &
     SERVER_PID=$!
     echo "$SERVER_PID" > "$PID_FILE"
 
-    WAIT_STEP=0
-    while [ "$WAIT_STEP" -lt 14 ]; do
-        if ! kill -0 "$SERVER_PID" 2>/dev/null; then
-            REASON=$(awk '/Error|Errno|Exception/ { last=$0 } END { print last }' "$APP_LOG" 2>/dev/null)
-            rm -f "$PID_FILE"
-            if [ -n "$REASON" ]; then
-                log_err "HATA: ace-standalone başlatılamadı ($REASON); ayrıntılar için: $APP_LOG"
-            else
-                log_err "HATA: ace-standalone başlatılamadı; ayrıntılar için: $APP_LOG"
+    # Rinkhals start.sh enforces a 5 s timeout (`start_app $APP 5`), so return immediately
+    # after launching and verify HTTP readiness in a detached background subshell.
+    VERIFY_STEPS=${ACE_START_VERIFY_STEPS:-40}
+    (
+        WAIT_STEP=0
+        while [ "$WAIT_STEP" -lt "$VERIFY_STEPS" ]; do
+            CUR_PID=$(cat "$PID_FILE" 2>/dev/null)
+            if [ "$CUR_PID" != "$SERVER_PID" ]; then
+                rm -f "$VERIFY_PID_FILE"
+                exit 0
             fi
-            return 1
-        fi
-        if is_port_listening "$HTTP_PORT"; then
-            log "ace-standalone başlatıldı (PID: $SERVER_PID, http://$BIND_HOST:$HTTP_PORT)"
-            return 0
-        fi
-        WAIT_STEP=$((WAIT_STEP + 1))
-        if command -v usleep >/dev/null 2>&1; then
-            usleep 250000
-        else
-            sleep 1
-            WAIT_STEP=$((WAIT_STEP + 3))
-        fi
-    done
+            if ! kill -0 "$SERVER_PID" 2>/dev/null; then
+                REASON=$(awk '/Error|Errno|Exception/ { last=$0 } END { print last }' "$APP_LOG" 2>/dev/null)
+                CUR_PID=$(cat "$PID_FILE" 2>/dev/null)
+                if [ "$CUR_PID" = "$SERVER_PID" ]; then
+                    rm -f "$PID_FILE" "$VERIFY_PID_FILE"
+                    if [ -n "$REASON" ]; then
+                        log_err "HATA: ace-standalone başlatılamadı ($REASON); ayrıntılar için: $APP_LOG"
+                    else
+                        log_err "HATA: ace-standalone başlatılamadı; ayrıntılar için: $APP_LOG"
+                    fi
+                fi
+                exit 1
+            fi
+            if is_port_listening "$HTTP_PORT"; then
+                rm -f "$VERIFY_PID_FILE"
+                log_err "ace-standalone başlatıldı (PID: $SERVER_PID, http://$BIND_HOST:$HTTP_PORT)"
+                exit 0
+            fi
+            WAIT_STEP=$((WAIT_STEP + 1))
+            if command -v usleep >/dev/null 2>&1; then
+                usleep 250000
+            else
+                sleep 1
+                WAIT_STEP=$((WAIT_STEP + 3))
+            fi
+        done
 
-    kill -15 "$SERVER_PID" 2>/dev/null
-    rm -f "$PID_FILE"
-    log_err "HATA: ace-standalone $HTTP_PORT portunda dinlemeye başlamadı; ayrıntılar için: $APP_LOG"
-    return 1
+        CUR_PID=$(cat "$PID_FILE" 2>/dev/null)
+        if [ "$CUR_PID" = "$SERVER_PID" ]; then
+            kill -15 "$SERVER_PID" 2>/dev/null
+            rm -f "$PID_FILE" "$VERIFY_PID_FILE"
+            log_err "HATA: ace-standalone $HTTP_PORT portunda dinlemeye başlamadı; ayrıntılar için: $APP_LOG"
+            exit 1
+        fi
+        rm -f "$VERIFY_PID_FILE"
+    ) </dev/null >/dev/null 2>&1 &
+    echo "$!" > "$VERIFY_PID_FILE"
+
+    log "ace-standalone başlatılıyor (PID: $SERVER_PID, http://$BIND_HOST:$HTTP_PORT)"
+    return 0
 }
 
 stop() {
     PIDS=$(get_running_pids)
+    rm -f "$PID_FILE"
+
+    if [ -f "$VERIFY_PID_FILE" ]; then
+        VPID=$(cat "$VERIFY_PID_FILE" 2>/dev/null)
+        rm -f "$VERIFY_PID_FILE"
+        if [ -n "$VPID" ] && [ "$VPID" != "$$" ] && kill -0 "$VPID" 2>/dev/null; then
+            if [ -r "$PROC_ROOT/$VPID/cmdline" ] && tr '\0' ' ' < "$PROC_ROOT/$VPID/cmdline" 2>/dev/null | grep -q "app.sh"; then
+                kill -15 "$VPID" 2>/dev/null
+            fi
+        fi
+    fi
 
     for PID in $PIDS; do
         kill -15 "$PID" 2>/dev/null
@@ -332,7 +421,7 @@ stop() {
         done
     fi
 
-    rm -f "$PID_FILE"
+    rm -f "$PID_FILE" "$VERIFY_PID_FILE"
     log "ace-standalone durduruldu"
 }
 

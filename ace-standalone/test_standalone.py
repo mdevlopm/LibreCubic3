@@ -530,14 +530,27 @@ if v is not None:
             self.assertEqual(res.returncode, 0)
             self.assertIn("Status: stopped", res.stdout)
 
-            # 2. Start, verify status & /api/state & max_temp, then stop
+            # 2. Start (must return well under Rinkhals's 5 s start_app limit), verify status & /api/state & max_temp, then stop
             try:
+                t0 = time.monotonic()
                 res = run_app("start")
+                elapsed = time.monotonic() - t0
                 self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+                self.assertLess(elapsed, 2.0, f"app.sh start 5s sınırına yaklaştı: {elapsed:.2f}s")
                 res = run_app("status")
                 self.assertIn("Status: started", res.stdout)
-                with urllib.request.urlopen(f"http://127.0.0.1:{http_port}/api/state", timeout=5) as resp:
-                    state = json.loads(resp.read())
+                deadline = time.monotonic() + 5.0
+                state = None
+                last_err = None
+                while time.monotonic() < deadline:
+                    try:
+                        with urllib.request.urlopen(f"http://127.0.0.1:{http_port}/api/state", timeout=2) as resp:
+                            state = json.loads(resp.read())
+                        break
+                    except Exception as exc:
+                        last_err = exc
+                        time.sleep(0.05)
+                self.assertIsNotNone(state, f"/api/state hazır olmadı: {last_err}")
                 self.assertEqual(state["config"]["max_temp"], 78)
             finally:
                 stop_res = run_app("stop")
@@ -628,13 +641,14 @@ if v is not None:
                 self.assertIn("vanilla-klipper etkin", res.stdout + res.stderr)
                 self.assertIn("Status: stopped", run_app("status").stdout)
 
-                # enabled but its config does not use the ACE: no conflict (the check passes, so it gets past the
-                # klippy check and fails later only on what the empty proc root cannot show; assert on the message)
+                # enabled but its config does not use the ACE: no conflict
                 boot_env["ACE_KLIPPER_CONFIG"] = benign_cfg
                 res = subprocess.run(
                     [os.path.join(app_dir, "app.sh"), "start"], env=boot_env, capture_output=True, text=True, timeout=15
                 )
+                self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
                 self.assertNotIn("vanilla-klipper etkin", res.stdout + res.stderr)
+                run_app("stop")
 
                 # disabled marker wins over .enabled
                 open(os.path.join(vk_dir, ".disabled"), "w").close()
@@ -642,9 +656,264 @@ if v is not None:
                 res = subprocess.run(
                     [os.path.join(app_dir, "app.sh"), "start"], env=boot_env, capture_output=True, text=True, timeout=15
                 )
+                self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
                 self.assertNotIn("vanilla-klipper etkin", res.stdout + res.stderr)
             finally:
                 run_app("stop")
+
+    def test_server_default_port_and_docstring_8890(self):
+        import server
+
+        self.assertIn("http://127.0.0.1:8890", server.__doc__)
+        self.assertNotIn("127.0.0.1:8090", server.__doc__)
+        with open(os.path.join(self.ROOT, "server.py"), encoding="utf-8") as f:
+            src = f.read()
+        self.assertIn('parser.add_argument("--http-port", type=int, default=8890)', src)
+
+    def test_app_sh_no_set_u(self):
+        import re
+
+        with open(os.path.join(self.ROOT, "app.sh"), encoding="utf-8") as f:
+            for line in f:
+                stripped = line.lstrip()
+                if stripped.startswith("#"):
+                    continue
+                self.assertIsNone(
+                    re.search(r"(^|[ \t;|&])set[ \t]+-[A-Za-z]*u", line),
+                    f"tools.sh içe aktaran app.sh içinde set -u kullanılmamalı: {line!r}",
+                )
+
+    def _setup_mock_app_env(self, tmp):
+        import socket
+
+        app_dir = os.path.join(tmp, "ace-standalone")
+        os.makedirs(app_dir)
+        for name in ("app.sh", "app.json", "server.py", "acelink.py", "fake_ace.py"):
+            shutil.copy2(os.path.join(self.ROOT, name), os.path.join(app_dir, name))
+        shutil.copytree(os.path.join(self.ROOT, "web"), os.path.join(app_dir, "web"))
+        os.chmod(os.path.join(app_dir, "app.sh"), 0o755)
+
+        logs_dir = os.path.join(tmp, "logs")
+        rinkhals_home = os.path.join(tmp, "rinkhals_home")
+        user_apps = os.path.join(rinkhals_home, "apps")
+        tmp_apps = os.path.join(tmp, "tmp_apps")
+        os.makedirs(logs_dir)
+        os.makedirs(user_apps)
+        os.makedirs(tmp_apps)
+
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            http_port = s.getsockname()[1]
+
+        dummy_dev = os.path.join(tmp, "dummy_ttyACM0")
+        with open(dummy_dev, "w") as f:
+            f.write("")
+
+        with open(os.path.join(user_apps, "ace-standalone.config"), "w") as f:
+            json.dump(
+                {
+                    "serial_port": dummy_dev,
+                    "http_port": http_port,
+                    "bind_host": "127.0.0.1",
+                    "max_temp": 55,
+                },
+                f,
+            )
+
+        tools_sh = os.path.join(tmp, "tools.sh")
+        with open(tools_sh, "w") as f:
+            f.write(
+                f"""export RINKHALS_HOME="{rinkhals_home}"
+export RINKHALS_LOGS="{logs_dir}"
+export USER_APP_PATH="{user_apps}"
+export TEMPORARY_APP_PATH="{tmp_apps}"
+export APP_STATUS_STARTED=started
+export APP_STATUS_STOPPED=stopped
+log() {{ echo "${{*}}"; }}
+report_status() {{
+    echo "Status: $1"
+    echo "PIDs: $2"
+    echo "Log: $3"
+}}
+get_by_name() {{
+    ps -eo pid=,args= | grep -F -- "$1" | grep -v grep | awk '{{print $1}}'
+}}
+get_app_property() {{
+    {sys.executable} -c '
+import json, os, sys
+app, prop = sys.argv[1], sys.argv[2]
+for p in (os.environ["TEMPORARY_APP_PATH"] + f"/{{app}}.config",
+          os.environ["USER_APP_PATH"] + f"/{{app}}.config"):
+    if os.path.exists(p):
+        v = json.load(open(p)).get(prop)
+        if v is not None:
+            print(v); sys.exit(0)
+m = json.load(open("{app_dir}/app.json"))
+v = m.get("properties", {{}}).get(prop, {{}}).get("default")
+if v is not None:
+    print(v)
+' "$1" "$2"
+}}
+"""
+            )
+
+        env = os.environ.copy()
+        env["RINKHALS_TOOLS"] = tools_sh
+        env["RINKHALS_HOME"] = rinkhals_home
+        env["RINKHALS_LOGS"] = logs_dir
+        env["ACE_STANDALONE_PID_FILE"] = os.path.join(tmp, "ace.pid")
+        return app_dir, rinkhals_home, user_apps, logs_dir, http_port, env
+
+    def test_app_sh_background_start_under_5s_and_crash_cleanup(self):
+        import socket
+
+        with tempfile.TemporaryDirectory() as tmp:
+            app_dir, _rh, _ua, logs_dir, http_port, env = self._setup_mock_app_env(tmp)
+            benign_cfg = os.path.join(tmp, "benign.cfg")
+            with open(benign_cfg, "w") as f:
+                f.write("[printer]\n")
+            env["ACE_KLIPPER_CONFIG"] = benign_cfg
+            app_log = os.path.join(logs_dir, "app-ace-standalone.log")
+
+            # (a) Slow-starting server (sleeps 2.5 s before binding TCP) must NOT block app.sh start
+            with open(os.path.join(app_dir, "server.py"), "w") as f:
+                f.write(
+                    "import signal, socket, sys, time\n"
+                    "signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))\n"
+                    "port = int(sys.argv[sys.argv.index('--http-port') + 1])\n"
+                    "time.sleep(2.5)\n"
+                    "s = socket.socket()\n"
+                    "s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)\n"
+                    "s.bind(('127.0.0.1', port))\n"
+                    "s.listen(1)\n"
+                    "while True:\n"
+                    "    time.sleep(0.2)\n"
+                )
+            try:
+                t0 = time.monotonic()
+                res = subprocess.run(
+                    [os.path.join(app_dir, "app.sh"), "start"],
+                    env=env, capture_output=True, text=True, timeout=5,
+                )
+                elapsed = time.monotonic() - t0
+                self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+                self.assertLess(elapsed, 1.5, f"yavaş sunucuda app.sh start blokladı: {elapsed:.2f}s")
+
+                # Background server eventually binds the port
+                deadline = time.monotonic() + 6.0
+                connected = False
+                while time.monotonic() < deadline:
+                    try:
+                        with socket.create_connection(("127.0.0.1", http_port), timeout=0.5):
+                            connected = True
+                            break
+                    except OSError:
+                        time.sleep(0.1)
+                self.assertTrue(connected, "arka plan sunucu portu açmadı")
+                st = subprocess.run(
+                    [os.path.join(app_dir, "app.sh"), "status"],
+                    env=env, capture_output=True, text=True, timeout=5,
+                )
+                self.assertIn("Status: started", st.stdout)
+            finally:
+                subprocess.run(
+                    [os.path.join(app_dir, "app.sh"), "stop"],
+                    env=env, capture_output=True, text=True, timeout=10,
+                )
+
+            # (b) Crashing server: start returns quickly, background verifier cleans PID file & logs error
+            if os.path.exists(app_log):
+                os.remove(app_log)
+            with open(os.path.join(app_dir, "server.py"), "w") as f:
+                f.write("import sys\nsys.stderr.write('RuntimeError: simulated crash\\n')\nsys.exit(1)\n")
+            res = subprocess.run(
+                [os.path.join(app_dir, "app.sh"), "start"],
+                env=env, capture_output=True, text=True, timeout=5,
+            )
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
+            deadline = time.monotonic() + 5.0
+            log_text = ""
+            while time.monotonic() < deadline:
+                if os.path.exists(app_log):
+                    with open(app_log, encoding="utf-8") as f:
+                        log_text = f.read()
+                    if "başlatılamadı" in log_text:
+                        break
+                time.sleep(0.1)
+            self.assertIn("başlatılamadı", log_text)
+            self.assertIn("RuntimeError: simulated crash", log_text)
+            self.assertFalse(os.path.exists(env["ACE_STANDALONE_PID_FILE"]))
+            st = subprocess.run(
+                [os.path.join(app_dir, "app.sh"), "status"],
+                env=env, capture_output=True, text=True, timeout=5,
+            )
+            self.assertIn("Status: stopped", st.stdout)
+
+    def test_app_sh_klipper_config_two_path_fallback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app_dir, rinkhals_home, user_apps, _logs, _port, env = self._setup_mock_app_env(tmp)
+            env.pop("ACE_KLIPPER_CONFIG", None)
+
+            empty_proc = os.path.join(tmp, "empty_proc")
+            os.makedirs(empty_proc)
+            env["ACE_PROC_ROOT"] = empty_proc
+
+            vk_dir = os.path.join(user_apps, "vanilla-klipper")
+            os.makedirs(vk_dir)
+            open(os.path.join(vk_dir, ".enabled"), "w").close()
+
+            missing_primary = os.path.join(tmp, "no_bind_mount", "printer.klipper.cfg")
+            fallback_cfg = os.path.join(rinkhals_home, "printer_data", "config", "printer.klipper.cfg")
+            os.makedirs(os.path.dirname(fallback_cfg), exist_ok=True)
+            with open(fallback_cfg, "w") as f:
+                f.write("[printer]\n[include ace_K3.cfg]\n")
+
+            # 1. Primary path missing (no bind-mount) -> falls back to $RINKHALS_HOME/printer_data/config/printer.klipper.cfg
+            env["ACE_KLIPPER_CONFIG_PRIMARY"] = missing_primary
+            res = subprocess.run(
+                [os.path.join(app_dir, "app.sh"), "start"],
+                env=env, capture_output=True, text=True, timeout=10,
+            )
+            self.assertNotEqual(res.returncode, 0, res.stdout + res.stderr)
+            self.assertIn("vanilla-klipper etkin", res.stdout + res.stderr)
+            self.assertIn(fallback_cfg, res.stdout + res.stderr)
+
+            # 2. Running klippy pointing at missing bind-mount path also falls back to $RINKHALS_HOME config
+            os.remove(os.path.join(vk_dir, ".enabled"))
+            fake_klippy = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)", "klippy"])
+            try:
+                fake_proc = os.path.join(tmp, "fake_proc")
+                fake_entry = os.path.join(fake_proc, str(fake_klippy.pid))
+                os.makedirs(fake_entry)
+                with open(os.path.join(fake_entry, "cmdline"), "wb") as f:
+                    f.write(b"\0".join(os.fsencode(a) for a in (sys.executable, "-m", "klippy", missing_primary)) + b"\0")
+                env_k = env.copy()
+                env_k["ACE_PROC_ROOT"] = fake_proc
+                res = subprocess.run(
+                    [os.path.join(app_dir, "app.sh"), "start"],
+                    env=env_k, capture_output=True, text=True, timeout=10,
+                )
+                self.assertNotEqual(res.returncode, 0, res.stdout + res.stderr)
+                self.assertIn(str(fake_klippy.pid), res.stdout + res.stderr)
+                self.assertIn(fallback_cfg, res.stdout + res.stderr)
+            finally:
+                fake_klippy.terminate()
+                fake_klippy.wait(timeout=5)
+
+            # 3. Primary path present with [ace] takes precedence over fallback
+            open(os.path.join(vk_dir, ".enabled"), "w").close()
+            with open(fallback_cfg, "w") as f:
+                f.write("[printer]\n")
+            os.makedirs(os.path.dirname(missing_primary), exist_ok=True)
+            with open(missing_primary, "w") as f:
+                f.write("[printer]\n[ace]\n")
+            res = subprocess.run(
+                [os.path.join(app_dir, "app.sh"), "start"],
+                env=env, capture_output=True, text=True, timeout=10,
+            )
+            self.assertNotEqual(res.returncode, 0, res.stdout + res.stderr)
+            self.assertIn(missing_primary, res.stdout + res.stderr)
 
 if __name__ == "__main__":
     unittest.main()

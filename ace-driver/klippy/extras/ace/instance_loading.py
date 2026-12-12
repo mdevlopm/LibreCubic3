@@ -200,13 +200,14 @@ class InstanceLoadingMixin:
                 raise ValueError("Cannot feed, filament in nozzle")
 
         try:
-            self._feed_to_toolhead_with_extruder_assist(
+            pushed_length = self._feed_to_toolhead_with_extruder_assist(
                 local_slot,
                 self.toolchange_load_length,
                 self.feed_speed,
                 self.extruder_feeding_length,
                 self.extruder_feeding_speed
             )
+            pushed_length = float(pushed_length or 0.0)
         except Exception as e:
             # Perform your custom action here, e.g., log, cleanup, etc.
             self._report_error(
@@ -231,28 +232,42 @@ class InstanceLoadingMixin:
                 )
             return 0.0
 
+        # Account for distance already pushed during extruder-assisted loading
+        # so extruder_feeding_length + toolhead_full_purge_length do not double-extrude.
+        remaining_load = max(0.0, self.toolhead_full_purge_length - pushed_length)
+
         self.gcode.run_script_from_command("G92 E0")
-        self.gcode.respond_info(
-            f"ACE[{self.instance_num}]: Feeding from sensor to nozzle..."
-        )
+        if remaining_load > 0.0:
+            self.gcode.respond_info(
+                f"ACE[{self.instance_num}]: Feeding from sensor to nozzle "
+                f"({remaining_load:.1f}mm remaining of {self.toolhead_full_purge_length:.1f}mm; "
+                f"{pushed_length:.1f}mm pushed during assist)..."
+            )
 
-        self._extruder_move(
-            self.toolhead_full_purge_length,
-            self.toolhead_slow_loading_speed
-        )
+            self._extruder_move(
+                remaining_load,
+                self.toolhead_slow_loading_speed
+            )
 
-        toolhead = self.printer.lookup_object('toolhead')
-        toolhead.wait_moves()
+            toolhead = self.printer.lookup_object('toolhead')
+            toolhead.wait_moves()
+        else:
+            self.gcode.respond_info(
+                f"ACE[{self.instance_num}]: Extruder assist already pushed "
+                f"{pushed_length:.1f}mm (>= {self.toolhead_full_purge_length:.1f}mm); "
+                f"skipping duplicate sensor-to-nozzle feed"
+            )
 
+        total_loaded = pushed_length + remaining_load
         self.gcode.respond_info(
             f"ACE[{self.instance_num}]: Feeding from sensor to nozzle "
-            f"({self.toolhead_full_purge_length}mm) finished"
+            f"({total_loaded:.1f}mm total) finished"
         )
         self.state.set(
             "ace_filament_pos", FILAMENT_STATE_NOZZLE
         )
 
-        return self.toolhead_full_purge_length
+        return total_loaded
 
     def rmd_triggered_unload_slot(self, manager, slot, length, overshoot_length):
         """Unload slot with RDM sensor monitoring during retraction.

@@ -5,11 +5,11 @@ import os
 from PIL import Image, ImageDraw, ImageFont
 
 from . import bed_mesh
-from .theme import COLORS, FONT_SIZES, ICON_SIZES, ICONS
+from .theme import COLORS, FONT_SIZES, ICON_SIZES, ICONS, STYLE
 from .widgets import (DOT_SIZE, HEIGHT, WIDTH, Bar, Button, Chart, Crosshair, Icon, Label, MeshSurface, Panel, Picture, Ring, Rule,
                       button_border, button_border_width, button_dot_radius, button_fill, button_icon_color,
                       button_icon_size, button_label, button_parts, button_radius, button_sub_label,
-                      button_text_color, font_line_height, label_unit_size, swatch_check_color)
+                      button_text_color, estop_colors, font_line_height, label_unit_size, swatch_check_color)
 
 RINKHALS_ASSETS = "/useremain/rinkhals/.current/opt/rinkhals/ui/assets/"
 LOCAL_FONTS = os.path.join(os.path.dirname(os.path.dirname(__file__)), "fonts") + "/"
@@ -169,7 +169,8 @@ def draw_button(canvas, item):
     widget = item.widget
     if widget.kind == "estop":
         cx, cy = item.x + item.w / 2.0, item.y + item.h / 2.0
-        canvas.circle(cx, cy, 13, "danger", outline="danger_border", width=1)
+        fill, outline = estop_colors(widget)
+        canvas.circle(cx, cy, 13, fill, outline=outline, width=1)
         canvas.icon(cx, cy, widget.icon or "stop", button_icon_size(item), button_icon_color(widget))
         return
     fill = button_fill(widget)
@@ -183,8 +184,9 @@ def draw_button(canvas, item):
                         swatch_check_color(widget.swatch))
         return
     if widget.kind == "tab_active":
-        bar_w = min(32, max(16, item.w - 16))
-        canvas.rect(item.x + (item.w - bar_w) / 2.0, item.y, bar_w, 3, 1.5, "accent")
+        bar_w = min(STYLE["tab_bar_width"], max(16, item.w - 16))
+        canvas.rect(item.x + (item.w - bar_w) / 2.0, item.y, bar_w, STYLE["tab_bar_height"],
+                    STYLE["tab_bar_radius"], "accent")
     t_color = button_text_color(widget)
     i_color = button_icon_color(widget)
     centre, box = button_parts(item)
@@ -193,8 +195,8 @@ def draw_button(canvas, item):
             sub_color = "active_text" if widget.kind == "active" else "tertiary"
             top = box[1] + (box[3] - 40) / 2.0
             main_size, main_text, sub_text = button_sub_label(item, box[2])
-            canvas.text((box[0], top, box[2], 19), sub_text, "small", sub_color, widget.align, clip=True)
-            canvas.text((box[0], top + 18, box[2], 22), main_text, main_size, t_color, widget.align, clip=True)
+            canvas.text((box[0], top, box[2], 22), main_text, main_size, t_color, widget.align, clip=True)
+            canvas.text((box[0], top + 21, box[2], 19), sub_text, "small", sub_color, widget.align, clip=True)
         else:
             size, text = button_label(item)
             canvas.text(box, text, size, t_color, widget.align, clip=True)
@@ -204,12 +206,12 @@ def draw_button(canvas, item):
     elif centre:
         canvas.icon(centre[0], centre[1], widget.icon, button_icon_size(item), i_color)
     if widget.right_icon:
-        rc = "tertiary" if widget.action is not None else "disabled_text"
+        rc = "icon_chevron" if widget.action is not None else "disabled_text"
         canvas.icon(item.x + item.w - 18, item.y + item.h / 2.0, widget.right_icon, "normal", rc)
     if widget.toggle is not None:
         tx, ty, tw, th = item.x + item.w - 52, item.y + (item.h - 22) / 2.0, 40, 22
-        t_bg = "disabled" if widget.action is None else ("accent" if widget.toggle else "border_default")
-        k_bg = "disabled_text" if widget.action is None else ("text" if widget.toggle else "muted")
+        t_bg = "disabled" if widget.action is None else ("accent" if widget.toggle else "toggle_off_track")
+        k_bg = "disabled_text" if widget.action is None else ("toggle_knob_on" if widget.toggle else "muted")
         canvas.rect(tx, ty, tw, th, th / 2.0, t_bg)
         kx = tx + tw - 11 if widget.toggle else tx + 11
         canvas.circle(kx, ty + th / 2.0, 8, k_bg)
@@ -219,10 +221,11 @@ def draw_ring(canvas, item):
     widget = item.widget
     radius = min(item.w, item.h) / 2 - 2
     cx, cy = item.x + item.w / 2, item.y + item.h / 2
-    canvas.arc(cx, cy, radius, 0, 360, "track", 7)
+    rw = STYLE["ring_width"]
+    canvas.arc(cx, cy, radius, 0, 360, "track", rw)
     fraction = max(0.0, min(1.0, widget.fraction))
     if fraction > 0:
-        canvas.arc(cx, cy, radius, 0, 360 * fraction, widget.color, 7)
+        canvas.arc(cx, cy, radius, 0, 360 * fraction, widget.color, rw)
     if widget.sub:
         canvas.text((item.x, cy - 26, item.w, 35), widget.text, "big", "text", "center")
         canvas.text((item.x, cy + 6, item.w, 19), widget.sub, "small", "tertiary", "center")

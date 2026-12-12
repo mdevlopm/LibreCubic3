@@ -9,6 +9,7 @@ import struct
 import tempfile
 import zlib
 
+from . import theme
 from .theme import COLORS
 
 FLATNESS_GOOD_MAX = 0.20  # heuristic threshold (mm)
@@ -441,7 +442,7 @@ def render_mesh_surface_png(matrix, w, h, rot_deg=0, z_scale=100, cache_dir=None
         cache_dir = os.path.join(tempfile.gettempdir(), "kobra-screen-mesh")
     os.makedirs(cache_dir, exist_ok=True)
 
-    sig_src = json.dumps({"m": matrix, "w": w, "h": h, "r": rot, "t": tilt, "z": z_scale},
+    sig_src = json.dumps({"m": matrix, "w": w, "h": h, "r": rot, "t": tilt, "z": z_scale, "th": theme.current_theme()},
                          separators=(",", ":")).encode("utf-8")
     digest = hashlib.sha1(sig_src).hexdigest()[:16]
     out_path = os.path.join(cache_dir, "%s_%s.png" % (prefix, digest))

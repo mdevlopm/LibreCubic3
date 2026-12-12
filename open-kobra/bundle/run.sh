@@ -54,6 +54,7 @@ rinkhals_ready() {
 finish() {
     rm -rf "$STAGE" 2>/dev/null || true
     rm -rf "$SRC" 2>/dev/null || true
+    rm -f /useremain/update.swu 2>/dev/null || true
     rm -f "$USB_DIR/update.swu" 2>/dev/null || true
     sync
     log_msg "$1"
@@ -125,11 +126,22 @@ else
         log_msg "HATA: Rinkhals kurulamadı (çıkış $RC). Ayrıntı: /useremain/rinkhals/install.log"
         log_msg "vanilla-klipper ve open-kobra kurulmadı; yazıcı önceki yazılımıyla açılır."
         rm -rf "$STAGE" "$SRC" 2>/dev/null || true
+        rm -f /useremain/update.swu 2>/dev/null || true
         sync
         beep_error
         exit 1
     fi
     log_msg "Rinkhals $RINKHALS_VERSION kuruldu."
+fi
+# Ensure Rinkhals is enabled and not blocked by stale markers on reboot,
+# including when rinkhals_ready skipped rinkhals-update.sh above.
+rm -f /useremain/rinkhals/.disable-rinkhals /useremain/rinkhals/.reboot-marker 2>/dev/null || true
+if [ -e /mnt/udisk/.disable-rinkhals ] || [ -L /mnt/udisk/.disable-rinkhals ]; then
+    if rm -f /mnt/udisk/.disable-rinkhals 2>/dev/null; then
+        log_msg "USB kökündeki .disable-rinkhals bayrağı temizlendi (Rinkhals etkinleştirildi)."
+    else
+        log_msg "UYARI: /mnt/udisk/.disable-rinkhals silinemedi; Rinkhals'ın açılması için USB'den elle silin."
+    fi
 fi
 rm -rf "$SRC" 2>/dev/null || true
 

@@ -530,12 +530,13 @@ class AceManager:
             length, speed, wait_for_move_end=wait_for_move_end
         )
 
-    def smart_unload(self, tool_index=-1, prepare_toolhead=True, keep_heater=False):
-        """Unload with slot cycling when tool is unknown."""
+    def smart_unload(self, tool_index=-1, prepare_toolhead=True, keep_heater=False, safe_unknown=False):
+        """Unload with slot cycling when tool is unknown (safe_unknown: nozzle only, see ToolchangeUnloadHelper)."""
         return self._toolchange_unload.smart_unload(
             tool_index=tool_index,
             prepare_toolhead=prepare_toolhead,
             keep_heater=keep_heater,
+            safe_unknown=safe_unknown,
         )
 
     def _identify_and_unload_by_cycling(

@@ -1,8 +1,8 @@
 # Screenshots
 
-kobra-screen in English, rendered on a computer against the fake Moonraker server (`kobra-screen/make_preview.py --pages`). The printer's screen is 272×480.
+kobra-screen in English (dark theme), rendered on a computer against the fake Moonraker server (`kobra-screen/make_preview.py --pages`). The printer's screen is 272×480.
 
-All screens on one sheet: [sheet.png](sheet.png)
+All screens on one sheet: [dark](sheet.png) · [light](sheet-light.png) · [classic](sheet-classic.png) · German: [sheet-de.png](sheet-de.png) · printer calibration: [calibration.png](calibration.png)
 
 ### 1. Home (idle)
 
@@ -16,194 +16,210 @@ All screens on one sheet: [sheet.png](sheet.png)
 
 ![File details](03-file-details.png)
 
-### 3b. ACE slot mapping
+### 4. ACE slot mapping
 
-![ACE slot mapping](03b-slot-mapping.png)
+![ACE slot mapping](04-ace-slot-mapping.png)
 
-### 4. Home (printing)
+### 5. Home (printing)
 
-![Home (printing)](04-home-printing.png)
+![Home (printing)](05-home-printing.png)
 
-### 5. Print tune
+### 6. Print tune
 
-![Print tune](05-print-tune.png)
+![Print tune](06-print-tune.png)
 
-### 6. Print objects (exclude object)
+### 7. Print objects
 
-![Print objects (exclude object)](06-print-objects.png)
+![Print objects](07-print-objects.png)
 
-### 7. Control: temperatures
+### 8. Control: heat
 
-![Control: temperatures](07-control-heat.png)
+![Control: heat](08-control-heat.png)
 
-### 8. Temperature chart
+### 9. Temperature chart
 
-![Temperature chart](08-temperature-chart.png)
+![Temperature chart](09-temperature-chart.png)
 
-### 9. Keypad
+### 10. Keypad
 
-![Keypad](09-keypad.png)
+![Keypad](10-keypad.png)
 
-### 10. Heating confirmation
+### 11. Start heating? confirmation
 
-![Heating confirmation](10-heating-confirm.png)
+![Start heating? confirmation](11-start-heating-confirmation.png)
 
-### 11. Control: move
+### 12. Control: move
 
-![Control: move](11-control-move.png)
+![Control: move](12-control-move.png)
 
-### 12. Control: fans, lights, extruder
+### 13. Control: lights, fan, extruder
 
-![Control: fans, lights, extruder](12-control-extra.png)
+![Control: lights, fan, extruder](13-control-lights-fan-extruder.png)
 
-### 13. Spools and ACE dryer
+### 14. Filament: slots
 
-![Spools and ACE dryer](13-spools-dryer.png)
+![Filament: slots](14-filament-slots.png)
 
-### 14. ACE slot
+### 15. Filament: drying
 
-![ACE slot](14-slot.png)
+![Filament: drying](15-filament-drying.png)
 
-### 15. Remaining filament
+### 16. Drying
 
-![Remaining filament](15-remaining-filament.png)
+![Drying](16-drying.png)
 
-### 16. Slot details
+### 17. ACE slot
 
-![Slot details](16-slot-details.png)
+![ACE slot](17-ace-slot.png)
 
-### 17. ACE Pro: status
+### 18. Spool remaining
 
-![ACE Pro: status](17-ace-status.png)
+![Spool remaining](18-spool-remaining.png)
 
-### 18. ACE Pro: features
+### 19. Slot details (manual feed)
 
-![ACE Pro: features](18-ace-features.png)
+![Slot details (manual feed)](19-slot-details-manual-feed.png)
 
-### 19. ACE Pro: actions
+### 20. ACE status
 
-![ACE Pro: actions](19-ace-actions.png)
+![ACE status](20-ace-status.png)
 
-### 20. Tools
+### 21. ACE features
 
-![Tools](20-tools.png)
+![ACE features](21-ace-features.png)
 
-### 21. Print history
+### 22. ACE actions
 
-![Print history](21-print-history.png)
+![ACE actions](22-ace-actions.png)
 
-### 22. Print details
+### 23. Settings
 
-![Print details](22-print-details.png)
+![Settings](23-settings.png)
 
-### 23. Event log
+### 24. Settings: printer (Z-offset, locks)
 
-![Event log](23-event-log.png)
+![Settings: printer (Z-offset, locks)](24-settings-printer-z-offset-locks.png)
 
-### 24. Maintenance reminders
+### 25. Settings: calibration
 
-![Maintenance reminders](24-maintenance.png)
+![Settings: calibration](25-settings-calibration.png)
 
-### 25. Bed mesh
+### 26. Bed mesh
 
-![Bed mesh](25-bed-mesh.png)
+![Bed mesh](26-bed-mesh.png)
 
-### 26. Bed mesh (rotated by finger drag)
+### 27. Bed mesh (rotated)
 
-![Bed mesh (rotated by finger drag)](26-bed-mesh-rotated.png)
+![Bed mesh (rotated)](27-bed-mesh-rotated.png)
 
-### 27. Bed mesh re-measure confirmation
+### 28. Re-measure confirmation
 
-![Bed mesh re-measure confirmation](27-bed-mesh-remeasure.png)
+![Re-measure confirmation](28-re-measure-confirmation.png)
 
-### 28. Tools: system status
+### 29. Printer calibration: choose the steps
 
-![Tools: system status](28-system-status.png)
+![Printer calibration: choose the steps](29-printer-calibration-choose-the-steps.png)
 
-### 29. Cold pull wizard: heating
+### 30. Calibration confirmation
 
-![Cold pull wizard: heating](29-cold-pull-heating.png)
+![Calibration confirmation](30-calibration-confirmation.png)
 
-### 30. Cold pull wizard: cooling
+### 31. Settings: screen
 
-![Cold pull wizard: cooling](30-cold-pull-cooling.png)
+![Settings: screen](31-settings-screen.png)
 
-### 31. Settings
+### 32. Brightness and sleep
 
-![Settings](31-settings.png)
+![Brightness and sleep](32-brightness-and-sleep.png)
 
-### 32. Display
+### 33. Theme
 
-![Display](32-display.png)
+![Theme](33-theme.png)
 
-### 33. Sound alerts
+### 34. Sound
 
-![Sound alerts](33-sound.png)
+![Sound](34-sound.png)
 
-### 34. Updates
+### 35. Language
 
-![Updates](34-updates.png)
+![Language](35-language.png)
 
-### 35. System
+### 36. Touch calibration
 
-![System](35-system.png)
+![Touch calibration](36-touch-calibration.png)
 
-### 36. Language
+### 37. Touch calibration: corner 1/4
 
-![Language](36-language.png)
+![Touch calibration: corner 1/4](37-touch-calibration-corner-1-4.png)
 
-### 37. Touch calibration
+### 38. Touch calibration: centre check
 
-![Touch calibration](37-touch-cal-intro.png)
+![Touch calibration: centre check](38-touch-calibration-centre-check.png)
 
-### 38. Touch calibration: corner targets
+### 39. Touch calibration: confirm
 
-![Touch calibration: corner targets](38-touch-cal-corner.png)
+![Touch calibration: confirm](39-touch-calibration-confirm.png)
 
-### 39. Touch calibration: verification
+### 40. Wi-Fi networks
 
-![Touch calibration: verification](39-touch-cal-verify.png)
+![Wi-Fi networks](40-wi-fi-networks.png)
 
-### 40. Touch calibration: confirm
+### 41. Keyboard
 
-![Touch calibration: confirm](40-touch-cal-confirm.png)
+![Keyboard](41-keyboard.png)
 
-### 41. Wi-Fi networks
+### 42. Wi-Fi network details
 
-![Wi-Fi networks](41-wifi.png)
+![Wi-Fi network details](42-wi-fi-network-details.png)
 
-### 42. Keyboard
+### 43. Settings: maintenance and history
 
-![Keyboard](42-keyboard.png)
+![Settings: maintenance and history](43-settings-maintenance-and-history.png)
 
-### 43. Wi-Fi network details
+### 44. Print history
 
-![Wi-Fi network details](43-wifi-network.png)
+![Print history](44-print-history.png)
 
-### 44. Limits: temperatures
+### 45. Print details
 
-![Limits: temperatures](44-limits-1.png)
+![Print details](45-print-details.png)
 
-### 45. Limits: motion and LeviQ3
+### 46. Event log
 
-![Limits: motion and LeviQ3](45-limits-2.png)
+![Event log](46-event-log.png)
 
-### 46. Limits: nozzle heater check
+### 47. Maintenance reminders
 
-![Limits: nozzle heater check](46-limits-3.png)
+![Maintenance reminders](47-maintenance-reminders.png)
 
-### 47. Limits: bed heater check
+### 48. Cold pull wizard
 
-![Limits: bed heater check](47-limits-4.png)
+![Cold pull wizard](48-cold-pull-wizard.png)
 
-### 48. Limits: ACE heating and feed
+### 49. Settings: advanced
 
-![Limits: ACE heating and feed](48-limits-5.png)
+![Settings: advanced](49-settings-advanced.png)
 
-### 49. Limits: ACE sensors
+### 50. Limits: categories
 
-![Limits: ACE sensors](49-limits-6.png)
+![Limits: categories](50-limits-categories.png)
 
-### 50. Emergency stop confirmation
+### 51. Limits: one category
 
-![Emergency stop confirmation](50-emergency-stop.png)
+![Limits: one category](51-limits-one-category.png)
+
+### 52. System monitor
+
+![System monitor](52-system-monitor.png)
+
+### 53. System: versions, restart, E-stop
+
+![System: versions, restart, E-stop](53-system-versions-restart-e-stop.png)
+
+### 54. Updates
+
+![Updates](54-updates.png)
+
+### 55. Emergency stop confirmation
+
+![Emergency stop confirmation](55-emergency-stop-confirmation.png)

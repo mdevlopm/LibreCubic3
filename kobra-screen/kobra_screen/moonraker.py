@@ -139,6 +139,14 @@ class Moonraker:
             raise MoonrakerError("Moonraker geçersiz yanıt verdi (objects/query)")
         return status
 
+    def objects_list(self):
+        """Names of every Klipper object (`gcode_macro OK_CAL_MESH`, `extruder`, ...), from /printer/objects/list."""
+        result = self._request("GET", "/printer/objects/list")
+        names = result.get("objects") if isinstance(result, dict) else None
+        if not isinstance(names, list):
+            raise MoonrakerError("Moonraker geçersiz yanıt verdi (objects/list)")
+        return [str(name) for name in names]
+
     def gcode(self, script, timeout=300):
         # G-code can run for up to a few minutes (heating, leveling, shaper calibration)
         return self._request("POST", "/printer/gcode/script", {"script": script}, timeout=timeout)
@@ -155,6 +163,34 @@ class Moonraker:
         if status != 200:
             raise MoonrakerError("HTTP %d" % status)
         return data
+
+    def download_head(self, path, max_bytes=262144, timeout=None):
+        """Read at most max_bytes from the start of a gcodes file on an isolated connection.
+
+        Uses HTTP Range (206 Partial Content) and always caps response.read(max_bytes) so large
+        G-code files never blow RAM or hold self._lock even if the server ignores Range.
+        """
+        limit = max(1, int(max_bytes))
+        tout = self.timeout if timeout is None else timeout
+        url_path = "/server/files/gcodes/" + urllib.parse.quote(path)
+        conn = http.client.HTTPConnection(self.host, self.port, timeout=tout)
+        try:
+            conn.request("GET", url_path, headers={"Range": "bytes=0-%d" % (limit - 1)})
+            response = conn.getresponse()
+            if response.status == 416:
+                return b""
+            if response.status not in (200, 206):
+                raise MoonrakerError("HTTP %d" % response.status)
+            return response.read(limit)
+        except (http.client.CannotSendRequest, http.client.BadStatusLine,
+                http.client.RemoteDisconnected, ConnectionError, OSError,
+                TimeoutError, http.client.HTTPException) as exc:
+            raise MoonrakerError("Moonraker'a ulaşılamıyor: %s" % (exc,)) from exc
+        finally:
+            try:
+                conn.close()
+            except Exception:
+                pass
 
     def download_config(self, path):
         """UTF-8 text of a file under Moonraker's config root, or None if missing (404)."""
@@ -201,6 +237,101 @@ class Moonraker:
             payload = {}
         if status >= 400 or "error" in payload:
             error = payload.get("error", {}) if isinstance(payload, dict) else {}
+            raise MoonrakerError(str(error.get("message", "HTTP %d" % status)))
+        return payload.get("result", payload) if isinstance(payload, dict) else payload
+
+    def delete_file(self, path):
+        """Delete a file under Moonraker's gcodes root."""
+        status, resp_raw = self._raw_request("DELETE", "/server/files/gcodes/" + urllib.parse.quote(path))
+        try:
+            payload = json.loads(resp_raw)
+        except ValueError:
+            payload = {}
+        if status >= 400 or "error" in payload:
+            error = payload.get("error", {}) if isinstance(payload, dict) else {}
+            raise MoonrakerError(str(error.get("message", "HTTP %d" % status)))
+        return payload.get("result", payload) if isinstance(payload, dict) else payload
+
+    def upload_gcode_file(self, filename, src_path, timeout=120.0):
+        """Stream a local G-code file to Moonraker's gcodes root without buffering the file in RAM."""
+        import os
+
+        clean_name = str(filename or "").replace("\r", "").replace("\n", "").replace('"', "").replace("/", "").strip()
+        if not clean_name:
+            raise MoonrakerError("Geçersiz dosya adı")
+        try:
+            fh = open(src_path, "rb")
+        except OSError as exc:
+            raise MoonrakerError("USB dosyası okunamadı: %s" % (exc,)) from exc
+
+        try:
+            try:
+                file_size = os.fstat(fh.fileno()).st_size
+            except (OSError, AttributeError, ValueError):
+                file_size = os.path.getsize(src_path)
+        except OSError as exc:
+            try:
+                fh.close()
+            except Exception:
+                pass
+            raise MoonrakerError("USB dosyası okunamadı: %s" % (exc,)) from exc
+
+        boundary = "kobra-%s" % uuid.uuid4().hex
+        header = (
+            "--" + boundary + "\r\nContent-Disposition: form-data; name=\"root\"\r\n\r\ngcodes\r\n"
+            + "--" + boundary + "\r\nContent-Disposition: form-data; name=\"file\"; filename=\"" + clean_name
+            + "\"\r\nContent-Type: application/octet-stream\r\n\r\n"
+        ).encode("utf-8")
+        footer = ("\r\n--" + boundary + "--\r\n").encode("utf-8")
+        total_len = len(header) + file_size + len(footer)
+
+        conn = http.client.HTTPConnection(self.host, self.port, timeout=float(timeout))
+        try:
+            conn.putrequest("POST", "/server/files/upload")
+            conn.putheader("Content-Type", "multipart/form-data; boundary=" + boundary)
+            conn.putheader("Content-Length", str(total_len))
+            conn.endheaders()
+            conn.send(header)
+            sent = 0
+            while sent < file_size:
+                try:
+                    chunk = fh.read(min(65536, file_size - sent))
+                except OSError as exc:
+                    raise MoonrakerError("USB dosyası okunamadı: %s" % (exc,)) from exc
+                if not chunk:
+                    break
+                conn.send(chunk)
+                sent += len(chunk)
+            if sent != file_size:
+                raise MoonrakerError("USB dosyası okunamadı (eksik okuma)")
+            conn.send(footer)
+            response = conn.getresponse()
+            status = response.status
+            resp_raw = response.read()
+        except MoonrakerError:
+            raise
+        except (http.client.CannotSendRequest, http.client.BadStatusLine,
+                http.client.RemoteDisconnected, ConnectionError, OSError,
+                TimeoutError, http.client.HTTPException) as exc:
+            raise MoonrakerError("Moonraker'a ulaşılamıyor: %s" % (exc,)) from exc
+        finally:
+            try:
+                fh.close()
+            except Exception:
+                pass
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+        try:
+            payload = json.loads(resp_raw)
+        except ValueError:
+            payload = {}
+        if status >= 400 or (isinstance(payload, dict) and "error" in payload):
+            error = payload.get("error", {}) if isinstance(payload, dict) else {}
+            if not isinstance(error, dict):
+                error = {"message": error} if error else {}
             raise MoonrakerError(str(error.get("message", "HTTP %d" % status)))
         return payload.get("result", payload) if isinstance(payload, dict) else payload
 

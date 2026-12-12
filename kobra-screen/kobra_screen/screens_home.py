@@ -3,7 +3,7 @@
 import math
 import time
 
-from .screens_ace import _active_ace_row, ace_home_card
+from .screens_ace import _active_ace_row, _format_ace_temp, ace_home_card
 from .screens_common import (
     EXTRUDE_STEPS, JOG_STEPS, OBJECTS_PER_PAGE, PRESETS, SPEED_MODES, _go_heat, _z_offset_text,
     duration, fan_card, light_buttons, print_info, section, segmented, status_badge, temps,
@@ -52,91 +52,89 @@ def offline(app):
     return rows
 
 
-def home_temps_card(app, compact=False):
-    ext_t = app.get("extruder", "temperature")
-    ext_g = app.get("extruder", "target")
-    bed_t = app.get("heater_bed", "temperature")
-    bed_g = app.get("heater_bed", "target")
-
-    ext_txt = ("%.0f° / %.0f°C" % (ext_t, ext_g)) if ext_g else ("%.0f°C · %s" % (ext_t, app.tr("Kapalı")))
-    bed_txt = ("%.0f° / %.0f°C" % (bed_t, bed_g)) if bed_g else ("%.0f°C · %s" % (bed_t, app.tr("Kapalı")))
-    row_h = 19 if compact else 24
-    sz = "small" if compact else "med"
+def _temp_tile(app, icon, title, name, height):
+    """One big temperature tile of the home screen (tap: Control > heat)."""
+    value_size = "num" if height >= 44 else "big"
+    temp = app.get(name, "temperature")
+    target = app.get(name, "target")
+    hot = bool(target)
     return Card([
-        Row(row_h, [
-            Icon("nozzle", "small", "warn" if ext_g else "tertiary", weight=0.16),
-            Label(app.tr("Nozul"), size=sz, color="muted", weight=0.6),
-            Label(ext_txt, size=sz, color="text", align="right", weight=1.15),
+        Row(19, [Icon(icon, "small", "warn" if hot else "tertiary", weight=0.22),
+                 Label(app.tr(title), size="small", color="muted", weight=1.0)]),
+        Row(height, [Label("%.0f°" % temp, size=value_size, weight=1.0),
+                     Label(("/ %.0f°" % target) if hot else app.tr("Kapalı"), size="small", color="tertiary",
+                           align="right", weight=0.9)]),
+    ], pad=8, gap=2, action=lambda: _go_heat(app))
+
+
+def home_temps_card(app, compact=False):
+    """Nozzle and bed side by side."""
+    h = 36 if compact else 44
+    return Row(19 + 2 + h + 16, [_temp_tile(app, "nozzle", "Nozul", "extruder", h),
+                                 _temp_tile(app, "bed", "Tabla", "heater_bed", h)])
+
+
+def _print_home(app, state):
+    info = print_info(app)
+    chip, chip_color = app._status_chip()
+    thumbnail = info["meta"].get("thumbnail")
+    percent = "%d%%" % round(info["progress"] * 100)
+    bar_color = "warn" if state == "paused" else "accent"
+    visual = Picture(thumbnail, weight=0.9) if thumbnail else Ring(info["progress"], percent, color=bar_color, weight=0.9)
+    layers = "%s / %s" % (info["layer"], info["total"]) if info["total"] else "-"
+    ace = app.ace_data() if app.ace_connected else {}
+    strip = [
+        Col([Row(19, [Label(app.tr("Nozul"), size="small", color="tertiary", align="center")]),
+             Row(19, [Label(temps(app, "extruder"), size="small", align="center")])], gap=1),
+        Col([Row(19, [Label(app.tr("Tabla"), size="small", color="tertiary", align="center")]),
+             Row(19, [Label(temps(app, "heater_bed"), size="small", align="center")])], gap=1),
+    ]
+    if ace:
+        strip.append(Col([Row(19, [Label("ACE", size="small", color="tertiary", align="center")]),
+                          Row(19, [Label("%s°C" % _format_ace_temp(ace.get("temp")), size="small",
+                                         align="center")])], gap=1))
+    main_rows = [
+        Row(84, [visual, Col([
+            Row(23, [status_badge(chip, chip_color, weight=1.0), Spacer(0.35)]),
+            Row(38, [Label(info["filename"], size="small")]),
+            Row(19, [Icon("layers", "small", "muted", weight=0.22), Label(layers, size="small", color="muted")]),
+        ], weight=1.6, gap=2)]),
+        Row(44, [
+            Label(percent, size="num", weight=1.0),
+            Col([
+                Row(23, [Label(app.tr("Kalan %s") % duration(info["remaining"], app.lang), size="med", color="text",
+                               align="right")]),
+                Row(19, [Label(app.tr("Geçen %s") % duration(info["elapsed"], app.lang), size="small", color="muted",
+                               align="right")]),
+            ], weight=1.3, gap=0),
         ]),
-        Row(row_h, [
-            Icon("bed", "small", "warn" if bed_g else "tertiary", weight=0.16),
-            Label(app.tr("Tabla"), size=sz, color="muted", weight=0.6),
-            Label(bed_txt, size=sz, color="text", align="right", weight=1.15),
-        ]),
-    ], pad=4 if compact else 6, gap=1 if compact else 2, action=lambda: _go_heat(app))
+        Row(8, [Bar(info["progress"], color=bar_color)]),
+        Row(19, [Label(_z_offset_text(app), size="small", color="tertiary")]),
+    ]
+    ace_row = _active_ace_row(app)
+    if ace_row is not None:
+        main_rows.append(ace_row)
+    stop = Button(app.tr("Durdur"), lambda: app.confirm(app.tr("Baskı iptal edilsin mi?"), app.cancel_print,
+                                                        "danger"), "danger", icon="stop", vertical=True)
+    if state == "printing":
+        first = Button(app.tr("Duraklat"), app.pause_print, "normal", icon="pause", vertical=True)
+    else:
+        ext_locked = bool(getattr(app, "extrusion_lock", False))
+        first = Button(app.tr("Devam"), app.resume_print, "normal" if ext_locked else "primary",
+                       icon="lock" if ext_locked else "play", vertical=True)
+    return [Card([
+        Card(main_rows, pad=8, gap=5),
+        Card([Row(39, strip)], pad=4, gap=2, action=lambda: _go_heat(app)),
+        Row(58, [first, stop, Button(app.tr_short("Baskı ayarı"), lambda: app.open("tune"), "normal", icon="tune",
+                                     vertical=True)]),
+    ], color="bg", border=None, radius=0, pad=0, gap=6)]
 
 
 def home(app):
     state = app.print_state
     chip, chip_color = app._status_chip()
     if state in ("printing", "paused"):
-        info = print_info(app)
-        thumbnail = info["meta"].get("thumbnail")
-        percent = "%d%%" % round(info["progress"] * 100)
-        bar_color = "warn" if state == "paused" else "accent"
-        visual = Picture(thumbnail, weight=0.9) if thumbnail else Ring(info["progress"], percent, color=bar_color, weight=0.9)
-        layers = "%s / %s" % (info["layer"], info["total"]) if info["total"] else "-"
-        ace = app.ace_data() if app.ace_connected else {}
-        strip = [
-            Col([Row(19, [Label(app.tr("Nozul"), size="small", color="tertiary", align="center")]),
-                 Row(19, [Label(temps(app, "extruder"), size="small", align="center")])], gap=1),
-            Col([Row(19, [Label(app.tr("Tabla"), size="small", color="tertiary", align="center")]),
-                 Row(19, [Label(temps(app, "heater_bed"), size="small", align="center")])], gap=1),
-        ]
-        if ace:
-            strip.append(Col([Row(19, [Label("ACE", size="small", color="tertiary", align="center")]),
-                              Row(19, [Label("%s°C" % ace.get("temp", "?"), size="small", align="center")])], gap=1))
-        card_rows = [
-            Row(84, [visual, Col([
-                Row(23, [status_badge(chip, chip_color, weight=1.0), Spacer(0.35)]),
-                Row(38, [Label(info["filename"], size="small")]),
-                Row(19, [Icon("layers", "small", "muted", weight=0.22), Label(layers, size="small", color="muted")]),
-            ], weight=1.6, gap=2)]),
-            Row(44, [
-                Label(percent, size="num", weight=1.0),
-                Col([
-                    Row(23, [Label(app.tr("Kalan %s") % duration(info["remaining"], app.lang), size="med", color="text", align="right")]),
-                    Row(19, [Label(app.tr("Geçen %s") % duration(info["elapsed"], app.lang), size="small", color="muted", align="right")]),
-                ], weight=1.3),
-            ]),
-            Row(8, [Bar(info["progress"], color=bar_color)]),
-            Row(19, [Label(_z_offset_text(app), size="small", color="tertiary")]),
-        ]
-        ace_row = _active_ace_row(app)
-        if ace_row is not None:
-            card_rows.append(ace_row)
-        stop = Button(app.tr("Durdur"), lambda: app.confirm(app.tr("Baskı iptal edilsin mi?"), app.cancel_print,
-                                                            "danger"), "danger", icon="stop", align="left")
-        if state == "printing":
-            first = Button(app.tr("Duraklat"), app.pause_print, "normal", icon="pause", align="left")
-        else:
-            ext_locked = bool(getattr(app, "extrusion_lock", False))
-            first = Button(
-                app.tr("Devam"),
-                app.resume_print,
-                "normal" if ext_locked else "primary",
-                icon="lock" if ext_locked else "play",
-                align="left",
-            )
-        return [Card([
-            Card(card_rows, pad=5, gap=2),
-            Card([Row(39, strip)], pad=4, gap=2, action=lambda: _go_heat(app)),
-            Row(44, [first, stop]),
-            Row(44, [
-                Button(app.tr("Baskı ayarı"), lambda: app.open("tune"), icon="tune", align="left", weight=1.15),
-                Button(app.tr("Nesneler"), lambda: app.open("objects"), icon="layers", align="left", weight=1.0),
-            ]),
-        ], color="bg", border=None, radius=0, pad=0, gap=6)]
+        return _print_home(app, state)
 
     titles = {"complete": ("Baskı tamamlandı", "check", "ok"), "cancelled": ("Baskı iptal edildi", "close", "muted"),
               "error": ("Baskı hatası", "error", "danger")}
@@ -154,15 +152,14 @@ def home(app):
                      Label(app.tr(title), size="med", color="danger_text" if state == "error" else "text", weight=2.1)]),
             Row(23, [status_badge(chip, chip_color, weight=0.95), right_badge]),
         ], color="danger_bg" if state == "error" else "card",
-            border="danger_border" if state == "error" else "border_subtle", pad=4, gap=2))
+            border="danger_border" if state == "error" else "border_subtle", pad=6, gap=2))
     else:
         right_item = (status_badge(app.tr("Isıtma kilitli"), "warn", weight=1.25)
                       if app.heating_lock
-                      else Label(_z_offset_text(app),
-                                 size="small", color="tertiary", align="right", weight=1.35))
+                      else Label(_z_offset_text(app), size="small", color="tertiary", align="right", weight=1.35))
         rows.append(Card([
-            Row(23, [status_badge(chip, chip_color, weight=0.90), right_item]),
-        ], pad=6, gap=0))
+            Row(26, [status_badge(chip, chip_color, weight=0.90), right_item]),
+        ], pad=8, gap=0))
 
     due = app.due_maintenance_items()
     low_spools = app.low_filament_spools()
@@ -174,7 +171,7 @@ def home(app):
             Icon("warning", "small", "warn", weight=0.18),
             Label(alert_txt, size="small", color="warn", weight=1.8),
             Icon("next", "small", "tertiary", weight=0.15),
-        ])], color="surface2", border="warn", pad=4, gap=0, action=lambda: app.open("maintenance"))
+        ])], color="surface2", border="warn", pad=5, gap=0, action=lambda: app.open("maintenance"))
     elif low_spools:
         sp0 = low_spools[0]
         if sp0["key"] == "external":
@@ -185,7 +182,7 @@ def home(app):
             Icon("spool", "small", "warn", weight=0.18),
             Label(alert_txt, size="small", color="warn", weight=1.8),
             Icon("next", "small", "tertiary", weight=0.15),
-        ])], color="surface2", border="warn", pad=4, gap=0, action=lambda k=sp0["key"]: app.open("spool", k))
+        ])], color="surface2", border="warn", pad=5, gap=0, action=lambda k=sp0["key"]: app.open("spool", k))
     else:
         alert_card = None
 
@@ -193,22 +190,11 @@ def home(app):
         rows.append(alert_card)
 
     compact_home = banner and has_alert
-    btn_h = 44 if (banner or has_alert) else 46
-    rows.append(home_temps_card(app, compact=compact_home))
-    rows.append(ace_home_card(app, compact=compact_home))
+    rows.append(home_temps_card(app, compact=has_alert or banner))
+    rows.append(ace_home_card(app, compact=has_alert or banner))
 
-    def preheat():
-        app.request_heat({"extruder": PRESETS[0][1], "heater_bed": PRESETS[0][2]}, app.tr("PLA ön ısıtma başladı"))
-
-    locked = bool(app.heating_lock)
-    rows.append(Row(btn_h, [
-        Button(app.tr("Tabla seviyeleme"), app.when(not locked, lambda: app.start_wizard("level")),
-               icon="lock" if locked else "level", align="left", weight=1.42),
-        Button(app.tr("Ön ısıtma"), app.when(not locked, preheat),
-               icon="lock" if locked else "nozzle", align="left", weight=1.0),
-    ]))
     ext_locked = bool(getattr(app, "extrusion_lock", False))
-    rows.append(Row(btn_h, [Button(
+    rows.append(Row(54 if not (has_alert or banner) else 50, [Button(
         app.tr("Yazdır"),
         (lambda: app.notify(app.tr("Ekstrüzyon kilidi açık"))) if ext_locked else (lambda: app.open("files")),
         "normal" if ext_locked else "primary",
@@ -216,9 +202,7 @@ def home(app):
         align="left" if ext_locked else "center",
         sub=app.tr("Ekstrüzyon kilidi") if ext_locked else "",
     )]))
-    if has_alert or banner:
-        return [Card(rows, color="bg", border=None, radius=0, pad=0, gap=3 if compact_home else 5)]
-    return rows
+    return [Card(rows, color="bg", border=None, radius=0, pad=0, gap=5 if compact_home else 6)]
 
 
 def set_temp(app, name, value):
@@ -237,12 +221,12 @@ def heater_card(app, title, name, icon, compact=False):
     label_title = app.tr(title)
     target_txt = ("%.0f°C" % target) if target else app.tr("Hedef")
     return Card([
-        Row(28 if compact else 29, [
+        Row(28, [
             Icon(icon, "normal", "warn" if target else "tertiary", weight=0.22),
             Label(label_title, size="med", color="muted", weight=0.8),
             Label(temp_text, size="h2", align="right", weight=1.8),
         ]),
-        Row(36 if compact else 44, [
+        Row(44, [
             Button("-5°C", app.when(ok and not locked, lambda: set_temp(app, name, target - 5)), weight=0.88),
             Button(target_txt, app.when(ok and not locked, lambda: app.keypad(
                 app.tr("%s (en çok %d°C)") % (label_title, limit), 0, limit, lambda value: set_temp(app, name, value),
@@ -251,7 +235,7 @@ def heater_card(app, title, name, icon, compact=False):
             Button("+5°C", app.when(ok and not locked, lambda: set_temp(app, name, target + 5)), weight=0.88),
             Button(app.tr("Kapat"), app.when(ok, lambda: set_temp(app, name, 0)), weight=0.95),
         ]),
-    ], pad=3 if compact else 8, gap=2 if compact else 6)
+    ], pad=5, gap=4)
 
 
 def control_heat(app):
@@ -262,33 +246,27 @@ def control_heat(app):
     preset_btns = [
         Button(name, app.when(ok and not locked, lambda n=nozzle, b=bed: app.request_heat(
             {"extruder": n, "heater_bed": b})),
-               "active" if (ext_g == nozzle and bed_g == bed) else "normal",
-               icon="lock" if locked else None)
+               "active" if (ext_g == nozzle and bed_g == bed) else "normal")
         for name, nozzle, bed in PRESETS
     ]
-    row1_btns = preset_btns[:3]
-    row2_btns = preset_btns[3:]
-    preheat_rows = [
-        Row(19, [
-            Label(app.tr("Ön ısıtma"), size="small", color="muted", weight=0.68),
-            Label(app.tr("Isıtma kilitli") if locked else "PLA · PETG · ABS · ASA · TPU",
-                  size="tab", color="warn" if locked else "tertiary", align="right", weight=1.65),
-        ]),
-        Row(35, row1_btns),
-    ]
-    if row2_btns:
-        preheat_rows.append(Row(35, row2_btns))
     return [Card([
-        heater_card(app, "Nozul", "extruder", "nozzle", compact=True),
-        heater_card(app, "Tabla", "heater_bed", "bed", compact=True),
-        Card(preheat_rows, pad=3, gap=1),
-        Row(36, [
+        heater_card(app, "Nozul", "extruder", "nozzle"),
+        heater_card(app, "Tabla", "heater_bed", "bed"),
+        Card([
+            Row(19, [
+                Label(app.tr("Ön ısıtma"), size="small", color="muted", weight=0.68),
+                Label(app.tr("Isıtma kilitli") if locked else "",
+                      size="small", color="warn", align="right", weight=1.0),
+            ]),
+            Row(44, preset_btns),
+        ], pad=6, gap=4),
+        Row(44, [
             Button(app.tr("Hepsini kapat"), app.when(ok, lambda: app.gcode("TURN_OFF_HEATERS")), "outline_danger",
                    icon="power", align="left", weight=1.25),
             Button(app.tr("Ayrıntı"), lambda: app.open("heat_chart"), "card",
                    icon="chart", align="left", right_icon="next", weight=1.0),
         ]),
-    ], color="bg", border=None, radius=0, pad=0, gap=2)]
+    ], color="bg", border=None, radius=0, pad=0, gap=3)]
 
 
 def heat_chart_page(app, arg):
@@ -396,8 +374,8 @@ def control_extra(app):
         )
 
     return [Card([
-        fan_card(app, pad=6),
         Card([section(app.tr("Işık")), light_buttons(app)], pad=6, gap=4),
+        fan_card(app, pad=6),
         Card([
             section(app.tr("Ekstruder"),
                     app.tr("nozul soğuk") if not hot else (app.tr("Adım: %d mm") % step),
@@ -427,7 +405,7 @@ def control(app):
         return select
 
     rows = [segmented([Button(app.tr(title), seg(key), "segment" if app.control_seg == key else "segment_off")
-                       for title, key in (("Isı", "heat"), ("Eksen", "move"), ("Ek", "extra"))])]
+                       for title, key in (("Isı", "heat"), ("Hareket", "move"), ("Diğer", "extra"))])]
     return rows + {"heat": control_heat, "move": control_move, "extra": control_extra}[app.control_seg](app)
 
 

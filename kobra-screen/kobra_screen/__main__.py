@@ -11,7 +11,7 @@ import sys
 import threading
 import time
 
-from . import i18n
+from . import i18n, theme
 from .moonraker import Moonraker
 from .network import WifiManager
 from .app import App
@@ -24,6 +24,7 @@ def main():
     parser.add_argument("--preview", metavar="PNG", help="render one frame to a file instead of the screen")
     parser.add_argument("--tab", choices=[tab for _, tab, _ in App.TABS])
     parser.add_argument("--lang", choices=i18n.language_codes(), help="override UI language")
+    parser.add_argument("--theme", choices=theme.theme_codes(), help="override UI theme")
     parser.add_argument("--press", action="append", default=[], metavar="TEXT",
                         help="press the button with this label before rendering (repeatable)")
     args = parser.parse_args()
@@ -32,7 +33,7 @@ def main():
     if args.preview:
         from .render_pil import render
 
-        app = App(client, lang=args.lang)
+        app = App(client, lang=args.lang, theme_name=args.theme)
         app.refresh()
         if args.tab:
             app.select_tab(args.tab)
@@ -60,6 +61,8 @@ def main():
         wifi=wifi,
         touch_backend=screen.touch_backend(),
         display_backend=screen.display_backend(),
+        lang=args.lang,
+        theme_name=args.theme,
     )
 
     def poll():

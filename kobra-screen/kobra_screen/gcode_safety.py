@@ -85,6 +85,7 @@ class _AppGcodeMixin:
         "M24",
         "G9111",
         "LOAD_FILAMENT",
+        "OK_CAL_FLOW",
     })
     _EXTRUDE_PREFIXES = (
         "ACE_CHANGE_TOOL",
@@ -230,12 +231,17 @@ class _AppGcodeMixin:
             return True
         return self.gcode(gcode_script)
 
+    STARTUP_TOOL_MAX_BYTES = 256 * 1024
+
     def start_print(self, path):
         if getattr(self, "extrusion_lock", False):
             self.notify(self.tr("Ekstrüzyon kilidi açık"))
             return False
         if self.heating_lock:
             self.notify(self.tr("Isıtma kilidi açık"))
+            return False
+        if self.printing or self.cal.busy:
+            self.notify(self.tr("Yazıcı meşgul"))
             return False
         plan = self.print_tool_plan(path)
         missing = tool_map.unresolved(plan)
@@ -251,11 +257,52 @@ class _AppGcodeMixin:
             self.print_tool_overrides, self.print_tool_overrides_path = {}, None
 
         def start():
-            self._send_print_options(bed_mesh, home_z)
-            self._send_tool_map(path, plan)
-            self.client.print_start(path)
+            self._launch_print(path, bed_mesh, home_z, plan)
         self.do(start, self.tr("Baskı başlatıldı"))
         return True
+
+    def _launch_print(self, path, bed_mesh, home_z, plan):
+        """Unified print-start sequence shared by internal and USB print flows."""
+        if plan is None and self.ace_connected:
+            try:
+                plan = self.print_tool_plan(path, meta=self.client.metadata(path) or {})
+            except MoonrakerError as exc:
+                logging.warning("tool map: metadata failed: %s", exc)
+        if plan is not None:
+            missing = tool_map.unresolved(plan)
+            if missing:
+                raise MoonrakerError(self._tool_missing_text(missing[0]))
+        self._send_print_options(bed_mesh, home_z)
+        self._send_startup_tool(path)
+        self._send_tool_map(path, plan)
+        self.client.print_start(path)
+
+    def _send_startup_tool(self, path):
+        """Tell G9111 which tool the file selects first, reading only a bounded file prefix."""
+        tool = None
+        try:
+            head_fn = getattr(self.client, "download_head", None)
+            raw = head_fn(path, max_bytes=self.STARTUP_TOOL_MAX_BYTES) if callable(head_fn) else None
+            if not isinstance(raw, (bytes, bytearray)):
+                # Fallback only for minimal test stubs that expose download() without download_head().
+                fallback = self.client.download(path)
+                raw = fallback[:self.STARTUP_TOOL_MAX_BYTES] if isinstance(fallback, (bytes, bytearray)) else None
+            tool = tool_map.first_tool(raw) if raw is not None else None
+        except Exception as exc:  # noqa: BLE001 - unknown tool must not block a print
+            logging.warning("startup tool: could not read first tool from %s: %s", path, exc)
+        if tool is None:
+            metadata = self.meta.get(path) or {}
+            referenced = metadata.get("referenced_tools") or ()
+            if len(referenced) == 1 and str(referenced[0]).isdigit():
+                tool = int(referenced[0])
+        if tool is None:
+            tool = -1
+        try:
+            status = self.client.query({"gcode_macro G9111": None}).get("gcode_macro G9111") or {}
+            if "initial_tool" in status:
+                self.client.gcode("SET_GCODE_VARIABLE MACRO=G9111 VARIABLE=initial_tool VALUE=%d" % tool, timeout=10)
+        except Exception as exc:  # noqa: BLE001
+            logging.warning("startup tool: could not set G9111 initial_tool: %s", exc)
 
     def _tool_missing_text(self, entry):
         return self.tr("ACE: T%d (%s) için dolu yuva yok") % (entry["tool"], entry["material"] or "?")

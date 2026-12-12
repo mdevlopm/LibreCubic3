@@ -8,8 +8,9 @@ import threading
 import math
 import time
 
-from . import bed_mesh, beeper, i18n, limits, prompts, screens, sysinfo, touch_cal, tracker, wizards
+from . import bed_mesh, beeper, calibration, i18n, limits, prompts, screens, sysinfo, theme, touch_cal, tracker, wizards
 from .app_ace import _AppAceMixin
+from .app_calibration import _AppCalibrationMixin
 from .app_models import (
     ACE_FEED_STEPS, ACE_INFO_DEDUPE_SEC, ACE_RESULT_WAIT_SEC, ACE_STOP_BACKUP_SEC, ACE_STOP_COMMANDS,
     Confirm, EXTRUDE_STEPS, GCODE_STORE_COUNT, GCODE_STORE_POLL_SEC, GOTO_CHECK_SEC, HEATING_COMMANDS,
@@ -32,16 +33,16 @@ GOTO_FILE = os.environ.get("KOBRA_GOTO_FILE", "/tmp/kobra-screen.goto")  # debug
 
 
 class App(_AppSettingsMixin, _AppSpoolsMixin, _AppPollingMixin, _AppAceMixin,
-          _AppSystemMixin, _AppGcodeMixin, _AppTouchCalMixin):
+          _AppSystemMixin, _AppGcodeMixin, _AppTouchCalMixin, _AppCalibrationMixin):
     # label, key, icon
-    TABS = (("Ana", "home", "home"), ("Kontrol", "control", "tune"), ("Makara", "filament", "spool"),
-            ("Araçlar", "tools", "build"), ("Ayar", "settings", "settings"))
+    TABS = (("Ana", "home", "home"), ("Kontrol", "control", "tune"), ("Filament", "filament", "spool"),
+            ("Ayarlar", "settings", "settings"))
 
     def __init__(self, client, run_async=None, cache_dir=None, max_thumbnails=MAX_CACHED_THUMBNAILS,
                  on_return_to_stock=None, rinkhals_home=None, app_root=None, app_name=None,
                  rollback_timeout=30.0, wifi=None, reboot_fn=None, touch_backend=None, clock_fn=None,
                  lang=None, config_path=None, display_backend=None, beeper_backend=None,
-                 wall_clock_fn=None, run_urgent=None, config=None):
+                 wall_clock_fn=None, run_urgent=None, config=None, usb_root=None, theme_name=None):
         self.client = client
         # run_async(fn) runs slow work off the UI thread; default: run inline
         self.run_async = run_async or (lambda fn: fn())
@@ -80,6 +81,15 @@ class App(_AppSettingsMixin, _AppSpoolsMixin, _AppPollingMixin, _AppAceMixin,
                 app_name=self.app_name,
                 config_path=self.config_path,
             )
+        if theme_name is not None:
+            self.theme_name = theme.normalize_theme(theme_name)
+        else:
+            self.theme_name = theme.load_theme(
+                rinkhals_home=self.rinkhals_home,
+                app_name=self.app_name,
+                config_path=self.config_path,
+            )
+        theme.apply_theme(self.theme_name)
         self.rollback_timeout = float(rollback_timeout)
         self.stock_requested = False
         self._lock = threading.RLock()
@@ -98,6 +108,9 @@ class App(_AppSettingsMixin, _AppSpoolsMixin, _AppPollingMixin, _AppAceMixin,
         self._dismissed_prompt_ts = None
         self._dismissed_prompt_keys = set()
         self.wizard = None
+        self.cal = calibration.Calibration()  # Settings > Calibration session (see app_calibration.py)
+        self._cal_shown_sec = -1
+        self._cal_recovery_checked = False  # looked once for a calibration that was running before a restart
         self.touch_cal = None
         self.message = ""
         self.message_kind = "danger"
@@ -105,6 +118,7 @@ class App(_AppSettingsMixin, _AppSpoolsMixin, _AppPollingMixin, _AppAceMixin,
         self.busy = 0
         self.control_seg = "heat"
         self.ace_seg = "status"
+        self.filament_seg = "slots"  # Filament tab: "slots" | "dry"
         self.bed_mesh_rot = 0.0
         self.bed_mesh_tilt = bed_mesh.DEFAULT_TILT
         self.bed_mesh_z_scale = 100
@@ -112,13 +126,18 @@ class App(_AppSettingsMixin, _AppSpoolsMixin, _AppPollingMixin, _AppAceMixin,
         self._bed_mesh_mutable_loaded = False
         self.file_page = 0
         self.file_sort = "newest"
+        self.file_source = "printer"  # "printer" | "usb"
+        self.usb_root = usb_root
+        self.usb_mount = None
+        self.usb_files = []
+        self.usb_scanning = False
+        self.usb_copying = False
         self.history_jobs = []
         self.history_totals = {}
         self.history_page = 0
         self.history_error = ""
         self.events_page = 0
         self.objects_page = 0
-        self.limit_page = 0
         self.wifi_page = 0
         self.wifi_status = WifiStatus(state="UNAVAILABLE")
         self.wifi_networks = []
@@ -226,6 +245,8 @@ class App(_AppSettingsMixin, _AppSpoolsMixin, _AppPollingMixin, _AppAceMixin,
             changed = True
         if self.advance_wizard_if_ready():
             changed = True
+        if self.cal_tick():
+            changed = True
         with self._lock:
             if self._dryer_stopped_ts is not None:
                 left = self.dryer_cooldown_s() - (self._clock() - self._dryer_stopped_ts)
@@ -249,7 +270,7 @@ class App(_AppSettingsMixin, _AppSpoolsMixin, _AppPollingMixin, _AppAceMixin,
     def check_goto_file(self, path=None):
         """Debug hook: if /tmp/kobra-screen.goto exists, read a screen name from it, go there and delete the file.
 
-        `tab:tools`, `page:bed_mesh`, `page:system`, `page:slot:0`, `home` or `back`.  It only navigates: no
+        `tab:settings`, `page:bed_mesh`, `page:system`, `page:slot:0`, `home` or `back`.  It only navigates: no
         G-code, no ACE command, no Wi-Fi scan, no wizard and no dialog is started.  Used to take a
         screenshot of every screen on the printer (docs/32-ui-tur5.md).
         """
@@ -396,7 +417,8 @@ class App(_AppSettingsMixin, _AppSpoolsMixin, _AppPollingMixin, _AppAceMixin,
     @property
     def idle(self):
         # a wizard step that is still running G-code (leveling, PID, ...) keeps the printer busy
-        return self.ready and not self.printing and not (self.wizard is not None and self.wizard.running)
+        return (self.ready and not self.printing and not self.cal.busy
+                and not (self.wizard is not None and self.wizard.running))
 
     def when(self, condition, action):
         return action if condition else None
@@ -412,11 +434,18 @@ class App(_AppSettingsMixin, _AppSpoolsMixin, _AppPollingMixin, _AppAceMixin,
     def open(self, page, arg=None, passive=False):
         """Go to a page.  `passive` only reads data (no Wi-Fi scan): used by the debug goto hook."""
         with self._lock:
+            if page == "files":
+                self.file_source = "usb" if arg == "usb" else "printer"
+                self.file_page = 0
+                if self.file_source == "usb":
+                    self.usb_scanning = True
             self.pages.append((page, arg))
             need_meta = page == "file" and arg not in self.meta and arg not in self._meta_inflight
             self.dirty = True
         if page == "files":
             self.run_async(self.refresh_files)
+            if self.file_source == "usb":
+                self.run_async(self.refresh_usb_files)
         elif page == "history":
             self.run_async(self.refresh_history)
         elif page == "maintenance":
@@ -584,9 +613,22 @@ class App(_AppSettingsMixin, _AppSpoolsMixin, _AppPollingMixin, _AppAceMixin,
             page, arg = self.pages[-1]
             if page == "wizard":
                 return None, self.tr(self.wizard.wizard.name)
+            if page == "calibration" and self.cal.busy:
+                return None, self.tr(screens.PAGE_TITLES[page])  # no way out while the macro runs (E-stop stays)
+            if page == "files" and getattr(self, "file_source", "printer") == "usb":
+                return self.back, self.tr("USB dosyaları")
             return self.back, self.tr(screens.PAGE_TITLES[page])
         tab_titles = {tab: self.tr(name) for name, tab, _ in self.TABS}
         return None, "Kobra 3" if self.tab == "home" else tab_titles.get(self.tab, "Kobra 3")
+
+    def estop_armed(self):
+        """The header emergency-stop turns red only while something is printing, heating (nozzle, bed, ACE dryer) or being calibrated."""
+        if self.printing or self.cal.busy or (self.wizard is not None and self.wizard.running):
+            return True
+        if self.get("extruder", "target") or self.get("heater_bed", "target"):
+            return True
+        dry = self.ace_data().get("dryer_status")  # the ACE dryer heats on its own, outside Klipper's heaters
+        return isinstance(dry, dict) and str(dry.get("status") or "").strip().lower() == "drying"
 
     def _status_chip(self):
         if not self.state.connected:
@@ -627,9 +669,10 @@ class App(_AppSettingsMixin, _AppSpoolsMixin, _AppPollingMixin, _AppAceMixin,
             title_txt = ellipsize(title_txt, FONT_SIZES[title_sz], title_w - 2)
             placed.append(Placed(x, 0, title_w, TITLE_H - 1, Label(title_txt, size=title_sz)))
             placed.append(Placed(WIDTH - 46, 0, 44, TITLE_H,
-                                 Button("", self.request_emergency_stop, "estop", icon="stop")))
+                                 Button("", self.request_emergency_stop, "estop", icon="stop",
+                                        ring=self.estop_armed())))
             placed.append(Placed(0, TITLE_H - 1, WIDTH, 1, Rule("divider")))
-            show_tabs = not self.modal and not self.wizard and not self.touch_cal
+            show_tabs = not self.modal and not self.wizard and not self.touch_cal and not self.cal_focus()
             bottom = HEIGHT - TABS_H if show_tabs else HEIGHT
             self.content_bottom = place(self.body(), MARGIN, TITLE_H + GAP, WIDTH - 2 * MARGIN, placed) - GAP
             self.content_limit = bottom - GAP

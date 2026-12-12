@@ -285,7 +285,7 @@ def cmd_ACE_GET_STATUS(gcmd):
                     dryer_parts.append(f"duration={dryer['duration']}min")
                     dryer_handled.add('duration')
                 if 'remain_time' in dryer:
-                    dryer_parts.append(f"remain_time={dryer['remain_time']}min")
+                    dryer_parts.append(f"remain_time={dryer['remain_time']}s")
                     dryer_handled.add('remain_time')
 
                 # Any unknown dryer fields
@@ -2481,6 +2481,25 @@ def cmd_ACE_FLUSH(gcmd):
         gcmd.respond_info("ACE: No pending state to flush")
 
 
+def cmd_ACE_DETECT_INITIAL_TOOL(gcmd):
+    """Detect initial tool from currently loaded G-code file."""
+    try:
+        from .klipper_utils import detect_initial_tool_from_gcode, store_initial_tool
+
+        printer = get_printer()
+        tool_num = detect_initial_tool_from_gcode(printer)
+
+        # Publish synchronously before the next G9111 macro is rendered.
+        store_initial_tool(printer, tool_num)
+
+        if tool_num >= 0:
+            gcmd.respond_info(f"// INITIAL_TOOL:{tool_num}")
+        else:
+            gcmd.respond_info("// INITIAL_TOOL:-1")
+
+    except Exception as e:
+        emit_error(gcmd, f"ACE_DETECT_INITIAL_TOOL error: {e}")
+
 ACE_COMMANDS = [
     ("ACE_GET_STATUS", cmd_ACE_GET_STATUS, "Query ACE status. INSTANCE= or TOOL=, VERBOSE=1 for detailed output"),
     ("ACE_GET_CONNECTION_STATUS", cmd_ACE_GET_CONNECTION_STATUS,
@@ -2540,6 +2559,8 @@ ACE_COMMANDS = [
      "Show resolved config for ACE instance(s). [INSTANCE=<num>]"),
     ("ACE_FLUSH", cmd_ACE_FLUSH,
      "Persist any pending variable changes to disk immediately"),
+    ("ACE_DETECT_INITIAL_TOOL", cmd_ACE_DETECT_INITIAL_TOOL,
+     "Detect initial tool from currently loaded G-code file"),
 ]
 
 

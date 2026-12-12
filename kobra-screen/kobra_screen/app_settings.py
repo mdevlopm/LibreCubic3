@@ -2,7 +2,7 @@
 
 import os
 
-from . import i18n, touch_cal, tracker
+from . import i18n, theme, touch_cal, tracker
 
 
 class _AppSettingsMixin:
@@ -35,6 +35,26 @@ class _AppSettingsMixin:
                 return False
         with self._lock:
             self.lang = code
+            self.dirty = True
+        return True
+
+    def set_theme(self, code, persist=True):
+        if not theme.is_supported_theme(code):
+            return False
+        norm = theme.normalize_theme(code)
+        if persist:
+            try:
+                theme.save_theme(
+                    norm,
+                    rinkhals_home=self.rinkhals_home,
+                    app_name=self.app_name,
+                    config_path=self.config_path,
+                )
+            except OSError as exc:
+                self.notify(self.tr("Tema ayarı kaydedilemedi: %s") % exc)
+                return False
+        with self._lock:
+            self.theme_name = theme.apply_theme(norm)
             self.dirty = True
         return True
 

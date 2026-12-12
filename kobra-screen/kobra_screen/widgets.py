@@ -10,7 +10,7 @@ from functools import lru_cache
 import math
 
 from . import font_metrics as _fm
-from .theme import FONT_SIZES, ICON_SIZES
+from .theme import FONT_SIZES, ICON_SIZES, STYLE
 
 WIDTH, HEIGHT = 272, 480
 TITLE_H, TABS_H, MARGIN, GAP, PAD = 44, 64, 12, 8, 12
@@ -211,6 +211,14 @@ class Placed:
     widget: object
 
 
+def _card_radius(radius):
+    if radius == 12:
+        return STYLE["card_radius"]
+    if radius == 10:
+        return STYLE["segmented_radius"]
+    return radius
+
+
 def place(elements, x, y, w, out, gap=GAP):
     """Lay elements out top to bottom inside width w; returns the y below them."""
     for element in elements:
@@ -225,7 +233,7 @@ def place(elements, x, y, w, out, gap=GAP):
             bottom = place(element.rows, x + pad, y + pad, w - 2 * pad, out, gap=element.gap) - element.gap + pad
             border_width = 2 if element.border == "danger_border" else 1
             out[slot] = Placed(x, y, w, bottom - y, Panel(
-                element.color, element.border, element.radius, border_width, element.action))
+                element.color, element.border, _card_radius(element.radius), border_width, element.action))
             y = bottom + gap
             continue
         total = sum(widget.weight for widget in element.widgets)
@@ -243,7 +251,7 @@ def place(elements, x, y, w, out, gap=GAP):
                                out, gap=widget.gap) - widget.gap + pad
                 border_width = 2 if widget.border == "danger_border" else 1
                 out[slot] = Placed(round(left), y, round(width), max(element.height, bottom - y), Panel(
-                    widget.color, widget.border, widget.radius, border_width, widget.action))
+                    widget.color, widget.border, _card_radius(widget.radius), border_width, widget.action))
             elif not isinstance(widget, Spacer):
                 out.append(Placed(round(left), y, round(width), element.height, widget))
             left += width + gap
@@ -400,10 +408,10 @@ def button_sub_label(item, box_w):
 
 def button_radius(widget):
     if widget.kind == "card":
-        return 12
+        return STYLE["card_radius"]
     if widget.kind in ("segment", "segment_off") or widget.swatch is not None:
-        return 8
-    return 10
+        return STYLE["segment_radius"]
+    return STYLE["button_radius"]
 
 
 def button_fill(widget):
@@ -435,7 +443,7 @@ def button_border(widget):
     if widget.action is None:
         return "border_subtle" if widget.kind in ("normal", "card", "outline_danger") else None
     return {
-        "normal": "border_default",
+        "normal": STYLE["button_normal_border"],
         "outline_danger": "danger_border",
         "active": "accent",
         "segment": "border_strong",
@@ -472,13 +480,25 @@ def button_text_color(widget):
     }.get(widget.kind, "text")
 
 
+def estop_colors(widget):
+    """(fill, outline) of the header emergency-stop button: red only while something is running or heating.
+
+    `ring` marks the armed state (print, heater or calibration active); at rest it is a quiet outline.
+    """
+    if widget.ring:
+        return "danger", "danger_border"
+    return "surface2", "border_default"
+
+
 def button_icon_color(widget):
+    if widget.kind == "estop":
+        return "on_danger" if widget.ring else "icon_ghost"
     if widget.icon_color and (widget.action is not None or widget.kind == "ghost"):
         return widget.icon_color
     if widget.kind == "tab_active":
         return "accent"
     if widget.kind == "tab":
-        return "tertiary"
+        return "icon_tab"
     if widget.action is None and widget.kind != "ghost":
         return "disabled_text"
     if widget.action is None and widget.kind == "ghost":
@@ -488,10 +508,10 @@ def button_icon_color(widget):
         "danger": "on_danger",
         "outline_danger": "danger_text",
         "active": "active_icon",
-        "card": "muted",
-        "ghost": "muted",
+        "card": "icon_card",
+        "ghost": "icon_ghost",
         "estop": "text",
-    }.get(widget.kind, "text")
+    }.get(widget.kind, "icon_normal")
 
 
 def button_parts(item):

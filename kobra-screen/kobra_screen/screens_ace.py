@@ -5,6 +5,7 @@ import math
 from . import i18n, limits, tracker
 from .screens_common import (
     DRY_PRESETS, DRYER_REMAIN_TIME_SCALE_SEC, SLOT_COLOR_NAMES, clamp_dryer_temperature, duration, section,
+    segmented,
 )
 from .widgets import Bar, Button, Card, Icon, Label, Row
 
@@ -120,6 +121,27 @@ def _active_ace_row(app):
     return Row(28, [Button(" · ".join(parts), None, "ghost", dot=color, align="left")])
 
 
+def _ace_slot_tile(app, slot, active, height=64):
+    """A filament circle of the home screen: colour, material below; tap opens the slot."""
+    idx = slot["index"]
+    raw_st = str(slot.get("status") or "").strip().lower()
+    empty = raw_st == "empty"
+    is_busy = raw_st in app.ACE_ACTIVE_SLOT_STATES
+    is_err = raw_st in ("gear_err", "tmc_err")
+    is_active = not empty and slot.get("tool", idx) == active
+    if is_busy or is_err:
+        text = _slot_status_tr(raw_st, app.lang)
+    elif empty:
+        text = app.tr("Boş")
+    else:
+        text = slot.get("material") or slot.get("type") or "?"
+    kind = "outline_danger" if is_err else ("active" if (is_active or is_busy) else "card")
+    return Button(text, lambda index=idx: app.open("slot", index), kind, vertical=True,
+                  dot=None if empty else tuple(slot.get("color") or (0, 0, 0)),
+                  icon="add" if empty else None, icon_color="tertiary" if empty else None,
+                  ring=is_active)
+
+
 def ace_home_card(app, compact=False):
     if not app.ace_connected:
         ext = app.spool_info("external")
@@ -134,14 +156,15 @@ def ace_home_card(app, compact=False):
                          Label(app.tr("ACE Pro bağlı değil"), size="small", color="muted", weight=1.8)]),
                 Row(24, [Label(app.tr("Harici: %s · %.0fg") % (ext["material"], ext["remaining_g"]),
                                size="med", color="danger_text" if ext["low"] else "text")]),
-            ], pad=6 if compact else 8, gap=2, action=lambda: app.open("spool", "external"))
+            ], pad=8, gap=2, action=lambda: app.select_tab("filament"))
         # `compact` is only set when the print banner and an alert already use the space: squeeze the card further
         return _ace_disconnected_card(app, compact=True, extra_rows=extra, tight=compact)
 
     ace = app.ace_data()
     dry = ace.get("dryer_status") or ace.get("dryer") or {}
     active = app.get("ace_state", "current_index", -1)
-    slots = [_ace_slot_button(app, slot, active, on_home=True) for slot in _slots(ace)]
+    tile_h = 56 if compact else 64
+    slots = [_ace_slot_tile(app, slot, active) for slot in _slots(ace)[:4]]
     ops = app.ace_active_slot_ops()
     drying = dry.get("status") == "drying"
     fa = ace.get("feed_assist_slot", -1)
@@ -153,7 +176,7 @@ def ace_home_card(app, compact=False):
         right_txt = app.tr("Y%d: %s") % (s0["index"] + 1, _slot_status_tr(st0, app.lang))
         right_col = "warn"
     elif drying:
-        right_txt = app.tr("Kurutuyor · %s°") % dry.get("target_temp", 0)
+        right_txt = app.tr("Kurutuyor · %s°") % _format_ace_temp(dry.get("target_temp"), "0")
         right_col = "warn"
     elif active >= 0:
         sp = app.spool_info(str(active))
@@ -174,9 +197,8 @@ def ace_home_card(app, compact=False):
     return Card([
         Row(19, [Label("ACE Pro", size="small", color="muted", weight=0.7),
                  Label(right_txt, size="small", color=right_col, align="right", weight=1.3)]),
-        Row(44, slots[:2]),
-        Row(44, slots[2:4]),
-    ], pad=4 if compact else 6, gap=2 if compact else 3, action=lambda: app.select_tab("filament"))
+        Row(tile_h, slots),
+    ], pad=8, gap=4, action=lambda: app.select_tab("filament"))
 
 
 def dryer(app):
@@ -185,20 +207,107 @@ def dryer(app):
     return ace, (dry if isinstance(dry, dict) else {})
 
 
+_STOCK_FIXED_FAN_SPEED = 7000  # stock ACE firmware reports constant 7000 (default target, not measured RPM)
+_MAX_VALID_FAN_RPM = 50000
+_MIN_VALID_ACE_TEMP = -50.0
+_MAX_VALID_ACE_TEMP = 300.0
+_MAX_VALID_REMAIN_SEC = 0x7FFFFFFF  # reject uint32 underflow / wraparound
+
+
+def _is_diag_fan_speed(value):
+    """True when get_status.fan_speed carries tools/ace-fw/patch_diag.py's packed reset report (bit 23 set)."""
+    if isinstance(value, bool):
+        return False
+    try:
+        ival = int(value)
+    except (TypeError, ValueError):
+        return False
+    return ival >= 0 and bool(ival & (1 << 23)) and not (ival >> 30)
+
+
+def _is_stock_fixed_fan_speed(value):
+    """True when get_status.fan_speed is the stock firmware's hardcoded 7000 placeholder (not a measured RPM)."""
+    if value is None or isinstance(value, bool):
+        return False
+    try:
+        fval = float(value)
+    except (TypeError, ValueError):
+        return False
+    if math.isnan(fval) or math.isinf(fval):
+        return False
+    return int(round(fval)) == _STOCK_FIXED_FAN_SPEED
+
+
+def _ace_fan_rpm(ace):
+    """Plausible measured integer fan RPM from ACE get_status, or None for absent/fixed-7000/diag/invalid."""
+    raw = (ace or {}).get("fan_speed")
+    if raw is None or isinstance(raw, bool):
+        return None
+    try:
+        fval = float(raw)
+    except (TypeError, ValueError):
+        return None
+    if math.isnan(fval) or math.isinf(fval):
+        return None
+    ival = int(round(fval))
+    if _is_diag_fan_speed(ival) or ival == _STOCK_FIXED_FAN_SPEED or ival < 0 or ival > _MAX_VALID_FAN_RPM:
+        return None
+    return ival
+
+
+def _format_ace_temp(value, fallback="?"):
+    """Format an ACE temperature reading cleanly as integer °C, rejecting None/NaN/out-of-range values."""
+    if value is None or isinstance(value, bool):
+        return fallback
+    try:
+        fval = float(value)
+    except (TypeError, ValueError):
+        return fallback
+    if math.isnan(fval) or math.isinf(fval) or fval < _MIN_VALID_ACE_TEMP or fval > _MAX_VALID_ACE_TEMP:
+        return fallback
+    return "%d" % int(round(fval))
+
+
 def _dryer_remain_seconds(dry, scale=None):
     """Convert `dryer_status.remain_time` to seconds using `DRYER_REMAIN_TIME_SCALE_SEC`."""
-    raw = float((dry or {}).get("remain_time") or 0)
+    raw_val = (dry or {}).get("remain_time")
+    if raw_val is None or isinstance(raw_val, bool):
+        return 0
+    try:
+        raw = float(raw_val)
+    except (TypeError, ValueError):
+        return 0
+    if math.isnan(raw) or math.isinf(raw) or raw <= 0 or raw >= _MAX_VALID_REMAIN_SEC:
+        return 0
     factor = DRYER_REMAIN_TIME_SCALE_SEC if scale is None else float(scale)
     return max(0, int(round(raw * factor)))
 
 
 def _dryer_progress(dry, remain_sec):
     """Compute [0, 1] dryer progress; dryer_status.duration is minutes."""
-    total_min = (dry or {}).get("duration") or 0
-    total_sec = int(round(total_min * 60)) if total_min > 0 else remain_sec
+    raw_min = (dry or {}).get("duration")
+    if raw_min is None or isinstance(raw_min, bool):
+        total_min = 0.0
+    else:
+        try:
+            total_min = float(raw_min)
+        except (TypeError, ValueError):
+            total_min = 0.0
+        if not math.isfinite(total_min) or total_min <= 0:
+            total_min = 0.0
+    if isinstance(remain_sec, bool):
+        rem = 0.0
+    else:
+        try:
+            rem = float(remain_sec)
+        except (TypeError, ValueError):
+            return 0.0
+        if not math.isfinite(rem) or rem < 0:
+            rem = 0.0
+    total_sec = total_min * 60.0 if total_min > 0 else rem
     if total_sec <= 0:
         return 0.0
-    return max(0.0, min(1.0, 1.0 - remain_sec / float(total_sec)))
+    return max(0.0, min(1.0, 1.0 - rem / total_sec))
 
 
 def _slot_status_tr(status, lang=i18n.DEFAULT_LANG):
@@ -291,8 +400,7 @@ def _rfid_label(slot_data, lang=i18n.DEFAULT_LANG):
 
 
 def _open_ace_limits(app):
-    app.limit_page = 4
-    app.open("limits")
+    app.open("limits", "ace_feed")
 
 
 def _dryer_temp_limit(app, ace):
@@ -311,79 +419,38 @@ def _start_drying(app, temp, minutes, limit):
     return app.ace_gcode("ACE_START_DRYING TEMP=%d DURATION=%d" % (clamped, minutes), app.tr("Kurutma başladı"))
 
 
-def dry_presets_page(app, arg):
-    """Full list of material drying presets reachable from the Spools dryer card."""
-    if not app.ace_connected:
-        return [_ace_disconnected_card(app)]
-    ace, dry = dryer(app)
-    drying = dry.get("status") == "drying"
-    stopping_dry = app.ace_stopping_kind() == "drying"
-    limit = _dryer_temp_limit(app, ace)
-
-    def start_and_back(temp, minutes):
-        if _start_drying(app, temp, minutes, limit):
-            app.back()
-
-    preset_rows = [
-        Row(48, [Button(
-            app.tr(name),
-            app.when(app.ready and not drying and not stopping_dry and temp <= limit,
-                     lambda t=temp, m=minutes: start_and_back(t, m)),
-            icon="thermo",
-            align="left",
-            sub="%d°C · %s" % (temp, duration(minutes * 60, app.lang)),
-        )])
-        for name, temp, minutes in DRY_PRESETS
-    ]
-    return [Card(
-        [section(app.tr("Kurutma"), app.tr("En çok %d°C") % limit, color="muted")] + preset_rows,
-        pad=8, gap=5,
-    )]
-
-
-def filament(app):
-    if not app.ace_connected:
-        ext = app.spool_info("external")
-        rem_txt = ("%.1f g · %.1f m" % (ext["remaining_g"], ext["remaining_m"])) if ext["configured"] else app.tr("Ayarlanmadı")
-        rem_col = "danger_text" if ext["low"] else ("text" if ext["configured"] else "muted")
-        rows = [_ace_disconnected_card(app)]
-        ext_rows = [
-            section(app.tr("Harici makara"), ext["material"], color="text"),
-            Row(23, [Label(app.tr("Kalan"), size="small", color="muted", weight=0.7),
-                     Label(rem_txt, size="med", color=rem_col, align="right", weight=1.5)]),
-        ]
-        if ext["configured"] and ext["initial_mm"] > 0:
-            ext_rows.append(Row(8, [Bar(ext["fraction"], "danger" if ext["low"] else "accent")]))
-        ext_rows.append(Row(44, [Button(app.tr("Miktar ayarla"), lambda: app.open("spool", "external"), "primary", icon="spool", align="left")]))
-        rows.append(Card(ext_rows, pad=8, gap=4))
-        rows.append(Row(44, [Button(app.tr("Elle yükle"), app.when(app.idle, lambda: app.start_wizard("load")), "card", icon="load", align="left"),
-                             Button(app.tr("Elle çıkar"), app.when(app.idle, lambda: app.start_wizard("unload")), "card", icon="unload", align="left")]))
-        return rows
-
-    ace, dry = dryer(app)
-    active = app.get("ace_state", "current_index", -1)
-    slots = [_ace_slot_button(app, slot, active) for slot in _slots(ace)]
-    ops = app.ace_active_slot_ops()
-    fa = ace.get("feed_assist_slot", -1)
-    if ops:
-        s0, st0 = ops[0]
-        header_right = app.tr("Y%d: %s") % (s0["index"] + 1, _slot_status_tr(st0, app.lang))
-        header_col = "warn"
-    elif active >= 0:
-        header_right = app.tr("aktif: T%d") % active
-        header_col = "muted"
-    elif fa >= 0:
-        header_right = app.tr("Assist: Y%d") % (fa + 1)
-        header_col = "active_text"
+def _external_spool_row(app):
+    """One row for the external spool, always shown (ACE or not): material, what is left, tap for the amount."""
+    ext = app.spool_info("external")
+    if ext["configured"]:
+        sub = "%s · %.0f g" % (ext["material"], ext["remaining_g"])
     else:
-        header_right = app.tr("aktif: %s") % app.tr("yok")
-        header_col = "muted"
-    rows = [
-        Card([section("ACE Pro", header_right, color=header_col),
-              Row(44, slots[:2]),
-              Row(44, slots[2:4])], pad=6, gap=4),
-    ]
+        sub = app.tr("Ayarlanmadı")
+    return Row(46, [Button(app.tr("Harici makara"), lambda: app.open("spool", "external"),
+                           "outline_danger" if ext["low"] else "card", icon="spool", align="left",
+                           right_icon="next", sub=sub)])
 
+
+def _manual_filament_row(app):
+    locked = bool(app.heating_lock)  # both wizards heat the nozzle
+    return Row(46, [Button(app.tr_short("Elle yükle"), app.when(app.idle and not locked, lambda: app.start_wizard("load")),
+                           "card", icon="lock" if locked else "load", align="left"),
+                    Button(app.tr_short("Elle çıkar"), app.when(app.idle and not locked, lambda: app.start_wizard("unload")),
+                           "card", icon="lock" if locked else "unload", align="left")])
+
+
+def _filament_tabs(app):
+    def seg(key):
+        def select():
+            app.filament_seg = key
+            app.dirty = True
+        return select
+
+    return segmented([Button(app.tr(title), seg(key), "segment" if app.filament_seg == key else "segment_off")
+                      for title, key in (("Yuvalar", "slots"), ("Kurutma", "dry"))])
+
+
+def _dryer_view(app, ace, dry):
     drying = dry.get("status") == "drying"
     stopping_dry = app.ace_stopping_kind() == "drying"
     limit = _dryer_temp_limit(app, ace)
@@ -404,13 +471,13 @@ def filament(app):
             app._dryer_stopped_ts = None  # Clear after cooldown
 
     if drying or stopping_dry:
-        fan_rpm = ace.get("fan_speed")
-        fan_txt = "%s rpm" % fan_rpm if fan_rpm else ""
+        fan_rpm = _ace_fan_rpm(ace)
+        fan_txt = "%d rpm" % fan_rpm if fan_rpm else ""
         dry_title = app.tr("Durduruluyor…") if stopping_dry else app.tr("Kurutuyor")
         dryer_rows = [
-            Row(23, [Label(dry_title, size="med", color="warn", weight=1.1),
-                     Label("%s° / %s°C" % (ace.get("temp", "?"), dry.get("target_temp")),
-                           size="med", color="text", align="right")]),
+            Row(28, [Label(dry_title, size="med", color="warn", weight=1.1),
+                     Label("%s° / %s°C" % (_format_ace_temp(ace.get("temp")), _format_ace_temp(dry.get("target_temp"))),
+                           size="h2", color="text", align="right")]),
             Row(19, [Label(app.tr("Kalan %s") % duration(remain_sec, app.lang), size="small", color="muted", weight=1.3),
                      Label(fan_txt, size="small", color="tertiary", align="right", weight=0.9)]),
             Row(6, [Bar(_dryer_progress(dry, remain_sec), "warn")]),
@@ -418,19 +485,21 @@ def filament(app):
     elif cooling_msg:
         countdown_txt = _format_mmss(cooling_remaining)
         dryer_rows = [
-            Row(23, [Label(app.tr("Kurutucu %s sonra duracak") % countdown_txt, size="small", color="warn", weight=3.8),
-                     Label("%s°C" % ace.get("temp", "?"), size="med", color="text", align="right", weight=1.0)]),
+            Row(28, [Label(app.tr("Kurutucu %s sonra duracak") % countdown_txt, size="small", color="warn", weight=3.8),
+                     Label("%s°C" % _format_ace_temp(ace.get("temp")), size="h2", color="text", align="right",
+                           weight=1.0)]),
             Row(19, [Label(app.tr("Kurutma kapalı"), size="small", color="muted", weight=1.4),
                      Label(app.tr("En çok %d°C") % limit, size="small", color="tertiary", align="right", weight=1.0)]),
         ]
         if not dryer_error:
-            dryer_rows.append(Row(19, [Label(app.tr("Isıtıcı plakası güvenlik için soğutuluyor"), size="small", color="tertiary", weight=1.0)]))
+            dryer_rows.append(Row(19, [Label(app.tr("Isıtıcı plakası güvenlik için soğutuluyor"), size="small",
+                                             color="tertiary", weight=1.0)]))
     else:
         hum = ace.get("humidity")
         right_meta = (app.tr("Nem %s%%") % hum) if hum is not None else _conn_state_tr(ace.get("connection_state"), app.lang)
         dryer_rows = [
-            Row(23, [Label(app.tr("Kurutma kapalı"), size="med", color="muted", weight=1.4),
-                     Label("%s°C" % ace.get("temp", "?"), size="med", color="text", align="right")]),
+            Row(28, [Label(app.tr("Kurutma kapalı"), size="med", color="muted", weight=1.4),
+                     Label("%s°C" % _format_ace_temp(ace.get("temp")), size="h2", color="text", align="right")]),
             Row(19, [Label(app.tr("En çok %d°C") % limit, size="small", color="tertiary", weight=1.1),
                      Label(right_meta, size="small", color="tertiary", align="right", weight=1.0)]),
         ]
@@ -442,23 +511,60 @@ def filament(app):
         app.keypad(app.tr("Kurutma sıcaklığı (en çok %d°)") % limit, min(30, limit), limit, lambda temp: app.keypad(
             app.tr("Süre (dakika)"), 10, 1440, lambda minutes: _start_drying(app, temp, minutes, limit), digits=4))
 
+    can_start = app.ready and not drying and not stopping_dry
     preset_btns = [
-        Button(app.tr(name), app.when(app.ready and not drying and not stopping_dry and temp <= limit,
+        Button(app.tr(name), app.when(can_start and temp <= limit,
                                       lambda t=temp, m=minutes: _start_drying(app, t, m, limit)),
-               icon="thermo", weight=1.0)
-        for idx, (name, temp, minutes) in enumerate(DRY_PRESETS[:2])
+               sub="%d°C" % temp, weight=1.3 if len(name) > 5 else 1.0)
+        for name, temp, minutes in DRY_PRESETS
     ]
-    preset_btns.append(Button(app.tr("Daha fazla"), lambda: app.open("dry_presets"), weight=1.0))
-    rows.append(Card(dryer_rows + [
-        Row(44, preset_btns),
-        Row(44, [Button(app.tr("Özel"), app.when(app.ready and not drying and not stopping_dry, custom), icon="edit", align="left"),
-                 Button(app.tr("Durduruluyor…") if stopping_dry else app.tr("Durdur"),
+    return [
+        Card(dryer_rows, pad=8, gap=4),
+        Card([
+            section(app.tr("Hızlı başlat")),
+            Row(46, preset_btns[:3]),
+            Row(46, preset_btns[3:] + [Button(app.tr("Özel"), app.when(can_start, custom))]),
+        ], pad=8, gap=4),
+        Row(46, [Button(app.tr("Durduruluyor…") if stopping_dry else app.tr("Durdur"),
                         app.when(app.ready and drying and not stopping_dry, lambda: app.ace_gcode("ACE_STOP_DRYING")),
                         "outline_danger", icon="stop", align="left")]),
-    ], pad=6, gap=3))
-    rows.append(Row(44, [Button(app.tr("ACE Pro ayarları"), lambda: app.open("ace"), "card",
+    ]
+
+
+def filament(app):
+    if not app.ace_connected:
+        rows = [_ace_disconnected_card(app), _external_spool_row(app), _manual_filament_row(app)]
+        return [Card(rows, color="bg", border=None, radius=0, pad=0, gap=6)]
+
+    ace, dry = dryer(app)
+    rows = [_filament_tabs(app)]
+    if app.filament_seg == "dry":
+        return [Card(rows + _dryer_view(app, ace, dry), color="bg", border=None, radius=0, pad=0, gap=6)]
+    active = app.get("ace_state", "current_index", -1)
+    slots = [_ace_slot_button(app, slot, active) for slot in _slots(ace)]
+    ops = app.ace_active_slot_ops()
+    fa = ace.get("feed_assist_slot", -1)
+    if ops:
+        s0, st0 = ops[0]
+        header_right = app.tr("Y%d: %s") % (s0["index"] + 1, _slot_status_tr(st0, app.lang))
+        header_col = "warn"
+    elif active >= 0:
+        header_right = app.tr("aktif: T%d") % active
+        header_col = "muted"
+    elif fa >= 0:
+        header_right = app.tr("Assist: Y%d") % (fa + 1)
+        header_col = "active_text"
+    else:
+        header_right = app.tr("aktif: %s") % app.tr("yok")
+        header_col = "muted"
+    rows.append(Card([section("ACE Pro", header_right, color=header_col),
+                      Row(48, slots[:2]),
+                      Row(48, slots[2:4])], pad=8, gap=6))
+    rows.append(_external_spool_row(app))
+    rows.append(_manual_filament_row(app))
+    rows.append(Row(46, [Button(app.tr("ACE Pro ayarları"), lambda: app.open("ace"), "card",
                                 icon="settings", align="left", right_icon="next")]))
-    return [Card(rows, color="bg", border=None, radius=0, pad=0, gap=5)]
+    return [Card(rows, color="bg", border=None, radius=0, pad=0, gap=6)]
 
 
 def spool_page(app, target):
