@@ -11,11 +11,70 @@ import io
 import json
 import os
 import re
+import struct
 import sys
 import threading
 import time
 import urllib.parse
+import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+_FALLBACK_THUMB_CACHE = None
+
+
+def _point_in_poly(x, y, poly):
+    inside = False
+    j = len(poly) - 1
+    for i in range(len(poly)):
+        xi, yi = poly[i]
+        xj, yj = poly[j]
+        if ((yi > y) != (yj > y)) and (x < (xj - xi) * (y - yi) / float(yj - yi) + xi):
+            inside = not inside
+        j = i
+    return inside
+
+
+def _fallback_thumbnail_png():
+    """Pure-stdlib 96x96 isometric cube PNG matching FakePrinter.thumbnail() when PIL is absent."""
+    global _FALLBACK_THUMB_CACHE
+    if _FALLBACK_THUMB_CACHE is not None:
+        return _FALLBACK_THUMB_CACHE
+    w, h = 96, 96
+    polys = (
+        ([(48, 14), (82, 32), (48, 50), (14, 32)], (90, 205, 130)),
+        ([(14, 32), (48, 50), (48, 84), (14, 66)], (0, 150, 60)),
+        ([(82, 32), (48, 50), (48, 84), (82, 66)], (0, 110, 45)),
+    )
+    bg = (44, 47, 52)
+    rows = []
+    for y in range(h):
+        row = bytearray(w * 3 + 1)
+        row[0] = 0
+        for x in range(w):
+            col = bg
+            for poly, pcol in polys:
+                if _point_in_poly(x + 0.5, y + 0.5, poly):
+                    col = pcol
+            off = 1 + x * 3
+            row[off], row[off + 1], row[off + 2] = col
+        rows.append(bytes(row))
+
+    def _chunk(tag, payload):
+        return (
+            struct.pack(">I", len(payload))
+            + tag
+            + payload
+            + struct.pack(">I", zlib.crc32(tag + payload) & 0xFFFFFFFF)
+        )
+
+    ihdr = struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)
+    _FALLBACK_THUMB_CACHE = (
+        b"\x89PNG\r\n\x1a\n"
+        + _chunk(b"IHDR", ihdr)
+        + _chunk(b"IDAT", zlib.compress(b"".join(rows), 6))
+        + _chunk(b"IEND", b"")
+    )
+    return _FALLBACK_THUMB_CACHE
 
 
 CAL_MACROS = ("OK_FULL_CALIBRATION", "OK_CAL_PID_NOZZLE", "OK_CAL_PID_BED", "OK_CAL_ZOFFSET", "OK_CAL_MESH",
@@ -266,16 +325,19 @@ class FakePrinter:
     @staticmethod
     def thumbnail():
         """A small generated picture standing in for a slicer thumbnail."""
-        from PIL import Image, ImageDraw
+        try:
+            from PIL import Image, ImageDraw
 
-        image = Image.new("RGB", (96, 96), (44, 47, 52))
-        draw = ImageDraw.Draw(image)
-        draw.polygon([(48, 14), (82, 32), (48, 50), (14, 32)], fill=(90, 205, 130))
-        draw.polygon([(14, 32), (48, 50), (48, 84), (14, 66)], fill=(0, 150, 60))
-        draw.polygon([(82, 32), (48, 50), (48, 84), (82, 66)], fill=(0, 110, 45))
-        data = io.BytesIO()
-        image.save(data, "PNG")
-        return data.getvalue()
+            image = Image.new("RGB", (96, 96), (44, 47, 52))
+            draw = ImageDraw.Draw(image)
+            draw.polygon([(48, 14), (82, 32), (48, 50), (14, 32)], fill=(90, 205, 130))
+            draw.polygon([(14, 32), (48, 50), (48, 84), (14, 66)], fill=(0, 150, 60))
+            draw.polygon([(82, 32), (48, 50), (48, 84), (82, 66)], fill=(0, 110, 45))
+            data = io.BytesIO()
+            image.save(data, "PNG")
+            return data.getvalue()
+        except ImportError:
+            return _fallback_thumbnail_png()
 
     def _finish_active_job(self, status_name):
         if self._active_job is None:

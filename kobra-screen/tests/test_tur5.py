@@ -1,6 +1,6 @@
 """Tests for UI round 5: real font metrics and one-line button labels, Helix-style bed mesh with finger drag,
 ACE driver answers on the screen, heating confirmation, the goto debug hook, touch debug counters and the fixes of
-the combined bug report (docs/gecmis/32-hata-raporu.md)."""
+the combined bug report (eski 32-hata-raporu.md (git geçmişinde))."""
 
 import json
 import os

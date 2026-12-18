@@ -5,19 +5,17 @@ import os
 import sys
 import tempfile
 
-from PIL import Image
-
 from fake_moonraker import FakePrinter, FakeWifiManager, serve
 from kobra_screen import i18n, theme
 from kobra_screen.app import App
 from kobra_screen.moonraker import Moonraker
-from kobra_screen.render_pil import render
 from kobra_screen.widgets import HEIGHT, WIDTH
 
 COLUMNS = 5
 
 
-def render_sheet(lang, out_path, pages_dir=None, theme_name=None, extra_out_paths=()):
+def walk_preview_screens(lang, theme_name=None, on_shot=None):
+    """Run all 55 preview screen scenarios and call `on_shot(index, placed)` for each."""
     chosen_theme = theme.normalize_theme(theme_name) if theme_name else theme.DEFAULT_THEME
     printer = FakePrinter()
     httpd = serve(printer, simulate=False)
@@ -31,7 +29,7 @@ def render_sheet(lang, out_path, pages_dir=None, theme_name=None, extra_out_path
             theme_name=chosen_theme,
         )
         app.extrusion_lock = False
-        shots = []
+        count = [0]
 
         def t(text):
             return i18n.tr(text, lang)
@@ -39,15 +37,17 @@ def render_sheet(lang, out_path, pages_dir=None, theme_name=None, extra_out_path
         def shot():
             app.notify("", 0)
             app.refresh()
-            shots.append(render(app.layout()))
+            count[0] += 1
+            if on_shot is not None:
+                on_shot(count[0], app.layout())
 
         def press(*texts):
             for text in texts:
                 assert app.press(t(text)), "%s: %r" % (lang, text)
             app.refresh()
 
-        def ticks(count):
-            for _ in range(count):
+        def ticks(num):
+            for _ in range(num):
                 printer.tick()
 
         app.refresh()
@@ -177,21 +177,7 @@ def render_sheet(lang, out_path, pages_dir=None, theme_name=None, extra_out_path
         assert app.press("", icon="stop"); shot()                # 55 E-stop confirmation
         press("Vazgeç")
         app.back()
-
-        rows = -(-len(shots) // COLUMNS)
-        sheet = Image.new("RGB", (COLUMNS * (WIDTH + 10) + 10, rows * (HEIGHT + 10) + 10), (70, 70, 74))
-        for i, image in enumerate(shots):
-            sheet.paste(image, (10 + (i % COLUMNS) * (WIDTH + 10), 10 + (i // COLUMNS) * (HEIGHT + 10)))
-        os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
-        sheet.save(out_path)
-        for extra_path in extra_out_paths:
-            os.makedirs(os.path.dirname(extra_path) or ".", exist_ok=True)
-            sheet.save(extra_path)
-        if pages_dir:
-            os.makedirs(pages_dir, exist_ok=True)
-            for i, image in enumerate(shots):
-                image.save(os.path.join(pages_dir, "%02d.png" % (i + 1)), optimize=True)
-        print("%s [%s]: %d ekran -> %s" % (lang, chosen_theme, len(shots), out_path))
+        return count[0]
     finally:
         theme.apply_theme(theme.DEFAULT_THEME)
         httpd.shutdown()
@@ -199,8 +185,33 @@ def render_sheet(lang, out_path, pages_dir=None, theme_name=None, extra_out_path
         tmp_home.cleanup()
 
 
+def render_sheet(lang, out_path, pages_dir=None, theme_name=None, extra_out_paths=()):
+    from PIL import Image
+    from kobra_screen.render_pil import render
+
+    chosen_theme = theme.normalize_theme(theme_name) if theme_name else theme.DEFAULT_THEME
+    shots = []
+    walk_preview_screens(lang, theme_name=chosen_theme, on_shot=lambda _idx, placed: shots.append(render(placed)))
+    rows = -(-len(shots) // COLUMNS)
+    sheet = Image.new("RGB", (COLUMNS * (WIDTH + 10) + 10, rows * (HEIGHT + 10) + 10), (70, 70, 74))
+    for i, image in enumerate(shots):
+        sheet.paste(image, (10 + (i % COLUMNS) * (WIDTH + 10), 10 + (i // COLUMNS) * (HEIGHT + 10)))
+    os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
+    sheet.save(out_path)
+    for extra_path in extra_out_paths:
+        os.makedirs(os.path.dirname(extra_path) or ".", exist_ok=True)
+        sheet.save(extra_path)
+    if pages_dir:
+        os.makedirs(pages_dir, exist_ok=True)
+        for i, image in enumerate(shots):
+            image.save(os.path.join(pages_dir, "%02d.png" % (i + 1)), optimize=True)
+    print("%s [%s]: %d ekran -> %s" % (lang, chosen_theme, len(shots), out_path))
+
+
 def contact_sheet(directory, out_path, columns=5):
     """All PNGs of `directory` side by side in one picture (stale sheets cannot outlive their screens)."""
+    from PIL import Image
+
     names = sorted(name for name in os.listdir(directory) if name.endswith(".png"))
     images = [Image.open(os.path.join(directory, name)) for name in names]
     rows = -(-len(images) // columns)
@@ -212,6 +223,8 @@ def contact_sheet(directory, out_path, columns=5):
 
 def render_calibration(lang, out_dir, theme_name=None):
     """Home, Settings and every state of Settings > Yazıcı kalibrasyonu as separate PNGs in `out_dir`."""
+    from kobra_screen.render_pil import render
+
     chosen_theme = theme.normalize_theme(theme_name) if theme_name else theme.DEFAULT_THEME
     printer = FakePrinter()
     httpd = serve(printer, simulate=False)

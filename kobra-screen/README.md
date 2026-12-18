@@ -59,6 +59,8 @@ python3 fake_moonraker.py &
 python3 -m kobra_screen --port 7125 --preview out.png --tab filament --lang en
 ```
 
+To see the real on-printer LVGL rendering on a computer (ARM LVGL under `qemu-arm-static`, compared pixel by pixel with the Pillow previews) see [tools/lvgl_sim](tools/lvgl_sim/README.md).
+
 Text-fit tests need the printer's UI font `AlibabaSans-Regular.ttf` (not included; see the main README). Without it they are skipped.
 
 ## Screen layout

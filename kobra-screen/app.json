@@ -2,7 +2,7 @@
     "$version": "1",
     "name": "Kobra Screen",
     "description": "Touchscreen UI for the Anycubic Kobra 3 and ACE Pro (Moonraker / Klipper)",
-    "version": "0.3.9",
+    "version": "0.3.10",
     "depends": [
         "40-moonraker",
         "vanilla-klipper"

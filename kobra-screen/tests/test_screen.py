@@ -1151,8 +1151,11 @@ class StrictFakeLvgl:
         "set_style_bg_color": (2, 2), "set_style_bg_opa": (2, 2),
         "set_style_border_width": (2, 2), "set_style_border_color": (2, 2), "set_style_border_opa": (2, 2),
         "set_style_shadow_width": (2, 2), "set_style_pad_all": (2, 2), "set_style_radius": (2, 2),
+        "set_style_clip_corner": (2, 2),
         "set_style_text_font": (2, 2), "set_style_text_color": (2, 2), "set_style_text_align": (2, 2),
+        "set_style_text_line_space": (2, 2),
         "set_style_arc_width": (2, 2), "set_style_arc_color": (2, 2),
+        "set_style_arc_opa": (2, 2), "set_style_arc_rounded": (2, 2),
         "set_style_line_width": (2, 2), "set_style_line_color": (2, 2),
         "set_style_width": (2, 2), "set_style_height": (2, 2), "set_style_size": (3, 3),
     }
@@ -1224,7 +1227,7 @@ class StrictFakeLvgl:
             _USER_ATTRS = {
                 "_pointer", "_parent", "_children", "_callbacks", "_styles", "_flags",
                 "_pos", "_size_wh", "_text", "_range", "_value", "_src", "_valid_png", "_scale",
-                "_box_w", "_box_h", "_size", "_font_size", "_align", "unit_label",
+                "_box_w", "_box_h", "_size", "_font_size", "_align", "_holder", "_bw", "_child_bases", "unit_label",
                 "text_label", "sub_label", "glyph", "r_glyph", "display_text", "display_sub", "fit_size",
                 "dot", "halo", "rim", "hole", "tab_bar", "toggle_track", "toggle_knob",
                 "_side", "_loaded_path", "_mesh_key", "_angles", "_rotation", "_long_mode", "_series",

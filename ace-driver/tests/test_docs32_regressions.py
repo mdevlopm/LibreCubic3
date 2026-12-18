@@ -1,4 +1,4 @@
-"""Regression tests for docs/gecmis/32-hata-raporu.md section C (C-01..C-25) and I-03.
+"""Regression tests for eski 32-hata-raporu.md (git geçmişinde) section C (C-01..C-25) and I-03.
 
 The fakes in _fakes.py model the Klipper behaviour the bugs depend on
 (timer-running reactor, gcode mutex, save_variables/ConfigParser, ...).

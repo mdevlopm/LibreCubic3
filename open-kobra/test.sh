@@ -2683,7 +2683,7 @@ mkdir -p "$VT_KS/open-kobra" "$VT_KS/fake_kobra_screen"
 for LNK in ace-standalone leviq3-klipper ace-driver; do
     ln -s "$PARENT_ROOT/$LNK" "$VT_KS/$LNK"
 done
-(cd "$PARENT_ROOT/kobra-screen" && tar -cf - .) | (cd "$VT_KS/fake_kobra_screen" && tar -xf -)
+(cd "$PARENT_ROOT/kobra-screen" && tar -cf - --exclude=./tools/lvgl_sim/.cache --exclude=./preview .) | (cd "$VT_KS/fake_kobra_screen" && tar -xf -)
 sed 's/"version": "[^"]*"/"version": "9.9.9"/' "$VT_KS/fake_kobra_screen/app.json" > "$VT_KS/ks_app.json.new"
 mv "$VT_KS/ks_app.json.new" "$VT_KS/fake_kobra_screen/app.json"
 ln -s "$VT_KS/fake_kobra_screen" "$VT_KS/kobra-screen"
@@ -2949,7 +2949,7 @@ mkdir -p "$ERR7_VT/open-kobra" "$ERR7_VT/fake_ks" "$ERR7_VT/fake_as"
 for LNK in leviq3-klipper ace-driver; do
     ln -s "$PARENT_ROOT/$LNK" "$ERR7_VT/$LNK"
 done
-(cd "$PARENT_ROOT/kobra-screen" && tar -cf - .) | (cd "$ERR7_VT/fake_ks" && tar -xf -)
+(cd "$PARENT_ROOT/kobra-screen" && tar -cf - --exclude=./tools/lvgl_sim/.cache --exclude=./preview .) | (cd "$ERR7_VT/fake_ks" && tar -xf -)
 (cd "$PARENT_ROOT/ace-standalone" && tar -cf - .) | (cd "$ERR7_VT/fake_as" && tar -xf -)
 ln -s "$ERR7_VT/fake_ks" "$ERR7_VT/kobra-screen"
 ln -s "$ERR7_VT/fake_as" "$ERR7_VT/ace-standalone"

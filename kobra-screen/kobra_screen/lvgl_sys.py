@@ -202,6 +202,85 @@ def _enum_val(val):
     return val.value if hasattr(val, "value") else int(val)
 
 
+_FLOAT_ABI_BRIDGE = {}
+
+
+def _get_float_bridge(lv):
+    """Return (ffi, lib) with float lv_value_precise_t functions for Rinkhals' ARM hardfp LVGL 9.
+
+    Rinkhals' auto-generated lvgl/__init__.py typedefs lv_value_precise_t as int32_t even though
+    lvgl-arm-linux-uclibc.so is compiled with LV_USE_FLOAT=1 on ARM hardfp (VFP float args in s0/s1).
+    """
+    lv_file = getattr(lv, "__file__", None)
+    lv_ffi = getattr(lv, "ffi", None)
+    if not lv_file or lv_ffi is None:
+        return None
+    if lv_file in _FLOAT_ABI_BRIDGE:
+        return _FLOAT_ABI_BRIDGE[lv_file]
+    bridge = None
+    try:
+        if lv_ffi.typeof("lv_value_precise_t").cname != "float":
+            so_path = os.path.join(os.path.dirname(lv_file), "lvgl-arm-linux-uclibc.so")
+            if os.path.exists(so_path):
+                import cffi
+                f2 = cffi.FFI()
+                f2.cdef("""
+                    typedef struct { float x; float y; } _lv_pt_f_t;
+                    void lv_arc_set_bg_angles(void * obj, float start, float end);
+                    void lv_line_set_points(void * obj, const _lv_pt_f_t points[], uint32_t point_num);
+                """)
+                bridge = (f2, f2.dlopen(so_path))
+    except Exception:
+        bridge = None
+    _FLOAT_ABI_BRIDGE[lv_file] = bridge
+    return bridge
+
+
+def _arc_set_bg_angles(arc, start, end):
+    lv = _lv()
+    bridge = _get_float_bridge(lv)
+    ptr = getattr(arc, "_pointer", None)
+    if bridge is not None and ptr is not None:
+        f2, lib = bridge
+        lib.lv_arc_set_bg_angles(f2.cast("void *", int(lv.ffi.cast("uintptr_t", ptr))), float(start), float(end))
+        return
+    arc.set_bg_angles(int(start), int(end))
+
+
+def _line_set_points(line_obj, points_xy):
+    """Set polyline points on an lv.line (float ABI bridge when needed, normal API otherwise).
+
+    Returns a pinned CFFI/point buffer that the caller must keep alive while LVGL references it.
+    """
+    lv = _lv()
+    bridge = _get_float_bridge(lv)
+    ptr = getattr(line_obj, "_pointer", None)
+    if bridge is not None and ptr is not None:
+        f2, lib = bridge
+        if not points_xy:
+            lib.lv_line_set_points(f2.cast("void *", int(lv.ffi.cast("uintptr_t", ptr))), f2.NULL, 0)
+            return None
+        buf = f2.new("_lv_pt_f_t[]", [(float(x), float(y)) for x, y in points_xy])
+        lib.lv_line_set_points(f2.cast("void *", int(lv.ffi.cast("uintptr_t", ptr))), buf, len(points_xy))
+        return buf
+    lv_ffi = getattr(lv, "ffi", None)
+    if lv_ffi is not None and ptr is not None:
+        if not points_xy:
+            line_obj.set_points(None, 0)
+            return None
+        buf = lv_ffi.new("lv_point_precise_t[]", [(float(x), float(y)) for x, y in points_xy])
+        line_obj.set_points(buf, len(points_xy))
+        return buf
+    if hasattr(line_obj, "set_points"):
+        if not points_xy:
+            line_obj.set_points(None, 0)
+            return None
+        pts = [(float(x), float(y)) for x, y in points_xy]
+        line_obj.set_points(pts, len(pts))
+        return pts
+    return None
+
+
 def parse_calibration_str(value):
     """Parse 4 calibration integers (min_x, min_y, max_x, max_y); return tuple or None."""
     if value is None:

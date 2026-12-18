@@ -5,3 +5,4 @@ kobra-screen/preview/
 kobra-screen/fonts/AlibabaSans-Regular.ttf
 *.swu
 .env*
+kobra-screen/tools/lvgl_sim/.cache/
