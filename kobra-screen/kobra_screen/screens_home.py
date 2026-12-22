@@ -4,6 +4,7 @@ import math
 import time
 
 from .screens_ace import _active_ace_row, _format_ace_temp, ace_home_card
+from .screens_plotter import plot_run_view
 from .screens_common import (
     EXTRUDE_STEPS, JOG_STEPS, OBJECTS_PER_PAGE, PRESETS, SPEED_MODES, _go_heat, _z_offset_text,
     duration, fan_card, light_buttons, print_info, section, segmented, status_badge, temps,
@@ -52,7 +53,7 @@ def offline(app):
     return rows
 
 
-def _temp_tile(app, icon, title, name, height):
+def _temp_tile(app, icon, title, name, height, pad=8):
     """One big temperature tile of the home screen (tap: Control > heat)."""
     value_size = "num" if height >= 44 else "big"
     temp = app.get(name, "temperature")
@@ -64,17 +65,20 @@ def _temp_tile(app, icon, title, name, height):
         Row(height, [Label("%.0f°" % temp, size=value_size, weight=1.0),
                      Label(("/ %.0f°" % target) if hot else app.tr("Kapalı"), size="small", color="tertiary",
                            align="right", weight=0.9)]),
-    ], pad=8, gap=2, action=lambda: _go_heat(app))
+    ], pad=pad, gap=2, action=lambda: _go_heat(app))
 
 
 def home_temps_card(app, compact=False):
     """Nozzle and bed side by side."""
-    h = 36 if compact else 44
-    return Row(19 + 2 + h + 16, [_temp_tile(app, "nozzle", "Nozul", "extruder", h),
-                                 _temp_tile(app, "bed", "Tabla", "heater_bed", h)])
+    h = 35 if compact else 44
+    pad = 5 if compact else 7
+    return Row(19 + 2 + h + 2 * pad, [_temp_tile(app, "nozzle", "Nozul", "extruder", h, pad=pad),
+                                      _temp_tile(app, "bed", "Tabla", "heater_bed", h, pad=pad)])
 
 
 def _print_home(app, state):
+    if getattr(app, "plot_active", False):
+        return plot_run_view(app)
     info = print_info(app)
     chip, chip_color = app._status_chip()
     thumbnail = info["meta"].get("thumbnail")
@@ -139,31 +143,39 @@ def home(app):
     titles = {"complete": ("Baskı tamamlandı", "check", "ok"), "cancelled": ("Baskı iptal edildi", "close", "muted"),
               "error": ("Baskı hatası", "error", "danger")}
     banner = state in titles
+    plot_on = bool(getattr(app, "plot_active", False))
+    due = app.due_maintenance_items()
+    low_spools = app.low_filament_spools()
+    has_alert = bool(due or low_spools)
+    compact_home = banner and has_alert
     rows = []
     if banner:
         title, icon, color = titles[state]
         detail = app.get("print_stats", "message", "") if state == "error" else app.get("print_stats", "filename", "")
-        right_badge = (status_badge(app.tr("Isıtma kilitli"), "warn", weight=1.25)
-                       if (app.heating_lock and not detail)
-                       else Label(detail or _z_offset_text(app),
-                                  size="small", color="muted", align="right", weight=1.45))
+        if plot_on:
+            right_badge = status_badge("PLOTTER", "warn", weight=0.95)
+        elif app.heating_lock and not detail:
+            right_badge = status_badge(app.tr("Isıtma kilitli"), "warn", weight=1.25)
+        else:
+            right_badge = Label(detail or _z_offset_text(app),
+                                size="small", color="muted", align="right", weight=1.45)
         rows.append(Card([
             Row(23, [Icon(icon, "normal", color, weight=0.14),
                      Label(app.tr(title), size="med", color="danger_text" if state == "error" else "text", weight=2.1)]),
             Row(23, [status_badge(chip, chip_color, weight=0.95), right_badge]),
         ], color="danger_bg" if state == "error" else "card",
-            border="danger_border" if state == "error" else "border_subtle", pad=6, gap=2))
+            border="danger_border" if state == "error" else "border_subtle", pad=4 if compact_home else 6, gap=2))
     else:
-        right_item = (status_badge(app.tr("Isıtma kilitli"), "warn", weight=1.25)
-                      if app.heating_lock
-                      else Label(_z_offset_text(app), size="small", color="tertiary", align="right", weight=1.35))
+        if plot_on:
+            right_item = status_badge("PLOTTER", "warn", weight=0.95)
+        elif app.heating_lock:
+            right_item = status_badge(app.tr("Isıtma kilitli"), "warn", weight=1.25)
+        else:
+            right_item = Label(_z_offset_text(app), size="small", color="tertiary", align="right", weight=1.35)
         rows.append(Card([
             Row(26, [status_badge(chip, chip_color, weight=0.90), right_item]),
         ], pad=8, gap=0))
 
-    due = app.due_maintenance_items()
-    low_spools = app.low_filament_spools()
-    has_alert = bool(due or low_spools)
     if due:
         first_due = app.tr(due[0]["label"])
         alert_txt = (app.tr("Bakım: %s (+%d)") % (first_due, len(due) - 1)) if len(due) > 1 else (app.tr("Bakım: %s") % first_due)
@@ -171,7 +183,7 @@ def home(app):
             Icon("warning", "small", "warn", weight=0.18),
             Label(alert_txt, size="small", color="warn", weight=1.8),
             Icon("next", "small", "tertiary", weight=0.15),
-        ])], color="surface2", border="warn", pad=5, gap=0, action=lambda: app.open("maintenance"))
+        ])], color="surface2", border="warn", pad=4 if compact_home else 5, gap=0, action=lambda: app.open("maintenance"))
     elif low_spools:
         sp0 = low_spools[0]
         if sp0["key"] == "external":
@@ -182,27 +194,39 @@ def home(app):
             Icon("spool", "small", "warn", weight=0.18),
             Label(alert_txt, size="small", color="warn", weight=1.8),
             Icon("next", "small", "tertiary", weight=0.15),
-        ])], color="surface2", border="warn", pad=5, gap=0, action=lambda k=sp0["key"]: app.open("spool", k))
+        ])], color="surface2", border="warn", pad=4 if compact_home else 5, gap=0, action=lambda k=sp0["key"]: app.open("spool", k))
     else:
         alert_card = None
 
     if alert_card is not None:
         rows.append(alert_card)
 
-    compact_home = banner and has_alert
     rows.append(home_temps_card(app, compact=has_alert or banner))
     rows.append(ace_home_card(app, compact=has_alert or banner))
 
     ext_locked = bool(getattr(app, "extrusion_lock", False))
-    rows.append(Row(54 if not (has_alert or banner) else 50, [Button(
-        app.tr("Yazdır"),
-        (lambda: app.notify(app.tr("Ekstrüzyon kilidi açık"))) if ext_locked else (lambda: app.open("files")),
-        "normal" if ext_locked else "primary",
-        icon="lock" if ext_locked else "print",
-        align="left" if ext_locked else "center",
-        sub=app.tr("Ekstrüzyon kilidi") if ext_locked else "",
+    print_h = 44 if compact_home else 50
+    if plot_on:
+        print_btn = Button(app.tr("Yazdır"), None, "normal", icon="lock", align="left", sub=app.tr("Plotter modu açık"))
+    else:
+        print_btn = Button(
+            app.tr("Yazdır"),
+            (lambda: app.notify(app.tr("Ekstrüzyon kilidi açık"))) if ext_locked else (lambda: app.open("files")),
+            "normal" if ext_locked else "primary",
+            icon="lock" if ext_locked else "print",
+            align="left" if ext_locked else "center",
+            sub=app.tr("Ekstrüzyon kilidi") if ext_locked else "",
+        )
+    rows.append(Row(print_h, [print_btn]))
+    rows.append(Row(44, [Button(
+        app.tr("Plotter modu"),
+        app.when(app.ready, app.plot_open),
+        "active" if plot_on else "card",
+        icon="edit",
+        align="left",
+        right_icon="next",
     )]))
-    return [Card(rows, color="bg", border=None, radius=0, pad=0, gap=5 if compact_home else 6)]
+    return [Card(rows, color="bg", border=None, radius=0, pad=0, gap=3 if compact_home else 5)]
 
 
 def set_temp(app, name, value):
@@ -215,7 +239,7 @@ def heater_card(app, title, name, icon, compact=False):
     temp = app.get(name, "temperature")
     target = app.get(name, "target")
     ok = app.ready
-    locked = bool(app.heating_lock)
+    locked = bool(app.heating_lock) or bool(getattr(app, "plot_active", False))
     # Combine temperature and target into one label to avoid overlap with unit
     temp_text = ("%.0f / %.0f°C" % (temp, target)) if target else ("%.0f°C · %s" % (temp, app.tr("kapalı")))
     label_title = app.tr(title)
@@ -240,7 +264,8 @@ def heater_card(app, title, name, icon, compact=False):
 
 def control_heat(app):
     ok = app.ready
-    locked = bool(app.heating_lock)
+    plot_on = bool(getattr(app, "plot_active", False))
+    locked = bool(app.heating_lock) or plot_on
     ext_g = round(app.get("extruder", "target"))
     bed_g = round(app.get("heater_bed", "target"))
     preset_btns = [
@@ -249,13 +274,14 @@ def control_heat(app):
                "active" if (ext_g == nozzle and bed_g == bed) else "normal")
         for name, nozzle, bed in PRESETS
     ]
+    lock_note = app.tr("Plotter modu açık") if plot_on else (app.tr("Isıtma kilitli") if app.heating_lock else "")
     return [Card([
         heater_card(app, "Nozul", "extruder", "nozzle"),
         heater_card(app, "Tabla", "heater_bed", "bed"),
         Card([
             Row(19, [
                 Label(app.tr("Ön ısıtma"), size="small", color="muted", weight=0.68),
-                Label(app.tr("Isıtma kilitli") if locked else "",
+                Label(lock_note,
                       size="small", color="warn", align="right", weight=1.0),
             ]),
             Row(44, preset_btns),
@@ -314,6 +340,9 @@ def heat_chart_page(app, arg):
 
 def control_move(app):
     ok = app.ready and app.print_state != "printing"
+    plot_on = bool(getattr(app, "plot_active", False))
+    pen_fitted = bool(getattr(app, "plot_pen_fitted", False))
+    can_home = ok and not plot_on and not pen_fitted
     position = app.get("toolhead", "position", [0, 0, 0, 0])
     homed = app.get("toolhead", "homed_axes", "")
 
@@ -332,9 +361,19 @@ def control_move(app):
     def jog(axis, sign, icon):
         speed = 600 if axis == "Z" else 6000
         label = "%s%s" % (axis, "+" if sign > 0 else "-")
-        return Button(label, app.when(ok and axis.lower() in homed and in_bounds(axis, sign), lambda: app.gcode(
+        # a pen hangs below the nozzle: straight up is the only safe manual move
+        blocked = (plot_on or pen_fitted) and not (axis == "Z" and sign > 0)
+        return Button(label, app.when(ok and not blocked and axis.lower() in homed and in_bounds(axis, sign), lambda: app.gcode(
             "SAVE_GCODE_STATE NAME=_screen_jog\nG91\nG1 %s%s F%d\nRESTORE_GCODE_STATE NAME=_screen_jog"
             % (axis, sign * app.jog_step, speed))), icon=icon)
+
+    def motors_off():
+        if app.plot_pen_fitted:
+            app.confirm(app.tr("Kalem sıfırı kaybolur; kalemi çıkarıp yeniden sıfırlamanız gerekir. "
+                               "Motorlar kapatılsın mı?"),
+                        lambda: app.gcode("M84"), "danger")
+        else:
+            app.gcode("M84")
 
     def set_step(value):
         app.jog_step = value
@@ -346,21 +385,22 @@ def control_move(app):
         Card([
             Row(46, [Spacer(), jog("Y", 1, "up"), Spacer(), jog("Z", 1, "up")]),
             Row(46, [jog("X", -1, "left"),
-                     Button("", app.when(ok, lambda: app.gcode("G28")), "active", icon="home"),
+                     Button("", app.when(can_home, lambda: app.gcode("G28")), "active", icon="home"),
                      jog("X", 1, "right"), Spacer()]),
             Row(46, [Spacer(), jog("Y", -1, "down"), Spacer(), jog("Z", -1, "down")]),
         ], pad=6, gap=4),
         segmented([Button("%g mm" % step, lambda s=step: set_step(s),
                           "segment" if step == app.jog_step else "segment_off") for step in JOG_STEPS]),
-        Row(44, [Button(app.tr("XY sıfırla"), app.when(ok, lambda: app.gcode("G28 X Y")), icon="home", align="left", weight=0.95),
-                 Button(app.tr("Motorları kapat"), app.when(ok, lambda: app.gcode("M84")), icon="power", align="left", weight=1.28)]),
+        Row(44, [Button(app.tr("XY sıfırla"), app.when(can_home, lambda: app.gcode("G28 X Y")), icon="home", align="left", weight=0.95),
+                 Button(app.tr("Motorları kapat"), app.when(ok, motors_off), icon="power", align="left", weight=1.28)]),
     ]
 
 
 def control_extra(app):
     hot = app.get("extruder", "temperature") >= app.setting("extruder", "min_extrude_temp", 170)
-    ok = app.idle and hot
-    ext_locked = bool(getattr(app, "extrusion_lock", False))
+    plot_on = bool(getattr(app, "plot_active", False))
+    ok = app.idle and hot and not plot_on
+    ext_locked = bool(getattr(app, "extrusion_lock", False)) or plot_on
     step = app.extrude_step
 
     def set_step(value):

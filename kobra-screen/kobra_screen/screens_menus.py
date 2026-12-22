@@ -69,19 +69,23 @@ def printer_group(app, arg):
 
 def calibration_group(app, arg):
     cal_ok = app.calibration_available()
+    plot_block = bool(getattr(app, "plot_active", False)) or bool(getattr(app, "plot_pen_fitted", False))
     locked = bool(app.heating_lock)
 
     def wizard_tile(key):
         w = wizards.WIZARDS[key]
-        is_locked = locked and app.wizard_heats(key)
+        is_locked = plot_block or (locked and app.wizard_heats(key))
         return Button(app.tr_short(w.name), app.when(app.idle and not is_locked, lambda k=key: app.start_wizard(k)),
                       "card", icon="lock" if is_locked else w.icon, align="left", size="small")
 
+    cal_enabled = cal_ok and app.ready and not plot_block
     rows = [
         group_label(app, "Otomatik"),
-        menu_row(app, "Yazıcı kalibrasyonu", app.when(cal_ok and app.ready, app.open_calibration), "level",
-                 sub="" if cal_ok else app.tr("Yazıcıda makro yok"), enabled=cal_ok and app.ready,
-                 right="next" if cal_ok else None),
+        menu_row(app, "Yazıcı kalibrasyonu", app.when(cal_enabled, app.open_calibration),
+                 "lock" if plot_block else "level",
+                 sub=app.tr("Plotter modu açık") if plot_block else ("" if cal_ok else app.tr("Yazıcıda makro yok")),
+                 enabled=cal_enabled,
+                 right="next" if cal_enabled else None),
         group_label(app, "Elle ayar"),
         Row(LIST_H, [wizard_tile("level"), wizard_tile("zoffset")]),
         Row(LIST_H, [wizard_tile("pid"), wizard_tile("shaper")]),
@@ -104,11 +108,12 @@ def screen_group(app, arg):
 
 def service_group(app, arg):
     due = app.due_maintenance_items()
+    plot_block = bool(getattr(app, "plot_active", False)) or bool(getattr(app, "plot_pen_fitted", False))
     locked = bool(app.heating_lock)
 
     def wizard_row(key, sub):
         w = wizards.WIZARDS[key]
-        is_locked = locked and app.wizard_heats(key)
+        is_locked = plot_block or (locked and app.wizard_heats(key))
         return menu_row(app, w.name, app.when(app.idle and not is_locked, lambda k=key: app.start_wizard(k)),
                         "lock" if is_locked else w.icon, sub, enabled=app.idle and not is_locked, right=None)
 

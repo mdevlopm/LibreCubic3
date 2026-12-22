@@ -21,9 +21,9 @@ def _ace_disconnected_card(app, compact=False, extra_rows=None, tight=False):
     state_txt = _conn_state_tr(conn_state, app.lang) if ace else app.tr("bulunamadı")
     state_col = "warn" if conn_state in ("connecting", "reconnecting", "initializing") else "tertiary"
     rows = [
-        Row(23, [
-            Icon("spool", "normal", "tertiary", weight=0.18),
-            Label(app.tr("ACE Pro bağlı değil"), size="med", color="text", weight=1.8),
+        Row(19 if tight else 23, [
+            Icon("spool", "small" if tight else "normal", "tertiary", weight=0.18),
+            Label(app.tr("ACE Pro bağlı değil"), size="small" if tight else "med", color="text", weight=1.8),
         ]),
         Row(19, [
             Label(app.tr("Durum"), size="small", color="muted", weight=0.7),
@@ -36,7 +36,7 @@ def _ace_disconnected_card(app, compact=False, extra_rows=None, tight=False):
         # ACE_RECONNECT does nothing after a Klipper shutdown: the driver comes back with Klipper.
         rows.append(Row(19, [Label(app.tr("Klipper yeniden başlatılmalı"), size="small", color="warn")]))
     elif ace and conn_state != "disabled":
-        rows.append(Row(36 if tight else 44, [
+        rows.append(Row(30 if tight else 44, [
             Button(
                 app.tr("Yeniden bağlan"),
                 app.when(app.ready, lambda: app.ace_gcode(
@@ -46,7 +46,7 @@ def _ace_disconnected_card(app, compact=False, extra_rows=None, tight=False):
                 align="left",
             )
         ]))
-    return Card(rows, pad=4 if tight else (5 if compact else 8), gap=2 if tight else (3 if compact else 4))
+    return Card(rows, pad=3 if tight else (5 if compact else 8), gap=1 if tight else (3 if compact else 4))
 
 
 def _ace_slot_button(app, slot, active, on_home=False):
@@ -73,9 +73,10 @@ def _ace_slot_button(app, slot, active, on_home=False):
         kind = "active"
     else:
         kind = "card"
+    plot_on = bool(getattr(app, "plot_active", False))
     return Button(
         main_txt,
-        lambda index=idx: app.open("slot", index),
+        None if plot_on else (lambda index=idx: app.open("slot", index)),
         kind,
         align="left",
         dot=None if empty else tuple(slot.get("color") or (0, 0, 0)),
@@ -135,8 +136,9 @@ def _ace_slot_tile(app, slot, active, height=64):
         text = app.tr("Boş")
     else:
         text = slot.get("material") or slot.get("type") or "?"
+    plot_on = bool(getattr(app, "plot_active", False))
     kind = "outline_danger" if is_err else ("active" if (is_active or is_busy) else "card")
-    return Button(text, lambda index=idx: app.open("slot", index), kind, vertical=True,
+    return Button(text, None if plot_on else (lambda index=idx: app.open("slot", index)), kind, vertical=True,
                   dot=None if empty else tuple(slot.get("color") or (0, 0, 0)),
                   icon="add" if empty else None, icon_color="tertiary" if empty else None,
                   ring=is_active)
@@ -163,7 +165,7 @@ def ace_home_card(app, compact=False):
     ace = app.ace_data()
     dry = ace.get("dryer_status") or ace.get("dryer") or {}
     active = app.get("ace_state", "current_index", -1)
-    tile_h = 56 if compact else 64
+    tile_h = 48 if compact else 60
     slots = [_ace_slot_tile(app, slot, active) for slot in _slots(ace)[:4]]
     ops = app.ace_active_slot_ops()
     drying = dry.get("status") == "drying"
@@ -194,11 +196,13 @@ def ace_home_card(app, compact=False):
             right_txt = app.tr("Assist: Y%d") % (fa + 1)
             right_col = "active_text"
 
+    plot_on = bool(getattr(app, "plot_active", False))
     return Card([
         Row(19, [Label("ACE Pro", size="small", color="muted", weight=0.7),
                  Label(right_txt, size="small", color=right_col, align="right", weight=1.3)]),
         Row(tile_h, slots),
-    ], pad=8, gap=4, action=lambda: app.select_tab("filament"))
+    ], pad=5 if compact else 6, gap=3 if compact else 4,
+        action=None if plot_on else (lambda: app.select_tab("filament")))
 
 
 def dryer(app):
@@ -432,7 +436,7 @@ def _external_spool_row(app):
 
 
 def _manual_filament_row(app):
-    locked = bool(app.heating_lock)  # both wizards heat the nozzle
+    locked = bool(app.heating_lock) or bool(getattr(app, "plot_active", False))  # both wizards heat the nozzle
     return Row(46, [Button(app.tr_short("Elle yükle"), app.when(app.idle and not locked, lambda: app.start_wizard("load")),
                            "card", icon="lock" if locked else "load", align="left"),
                     Button(app.tr_short("Elle çıkar"), app.when(app.idle and not locked, lambda: app.start_wizard("unload")),
@@ -511,7 +515,7 @@ def _dryer_view(app, ace, dry):
         app.keypad(app.tr("Kurutma sıcaklığı (en çok %d°)") % limit, min(30, limit), limit, lambda temp: app.keypad(
             app.tr("Süre (dakika)"), 10, 1440, lambda minutes: _start_drying(app, temp, minutes, limit), digits=4))
 
-    can_start = app.ready and not drying and not stopping_dry
+    can_start = app.ready and not drying and not stopping_dry and not bool(getattr(app, "plot_active", False))
     preset_btns = [
         Button(app.tr(name), app.when(can_start and temp <= limit,
                                       lambda t=temp, m=minutes: _start_drying(app, t, m, limit)),

@@ -19,6 +19,7 @@ import re
 DEFAULT_MOUNT_POINT = "/mnt/udisk"
 FALLBACK_MOUNT_POINTS = ("/mnt/udisk1", "/mnt/usb", "/media/usb")
 GCODE_EXTENSIONS = (".gcode", ".gco", ".g")
+PLOT_EXTENSIONS = (".gcode", ".gco", ".g", ".nc", ".ngc")
 SKIP_DIRS = frozenset({
     "aGVscF9zb3Nf",
     "System Volume Information",
@@ -124,9 +125,10 @@ def detect_usb_mount(usb_root=None, mounts_path="/proc/mounts", env=None):
     return None
 
 
-def is_gcode_filename(name):
+def is_gcode_filename(name, extensions=None):
     low = str(name or "").lower()
-    return any(low.endswith(ext) for ext in GCODE_EXTENSIONS)
+    exts = GCODE_EXTENSIONS if extensions is None else extensions
+    return any(low.endswith(ext) for ext in exts)
 
 
 def safe_upload_name(rel_path):
@@ -138,7 +140,7 @@ def safe_upload_name(rel_path):
     return cleaned
 
 
-def resolve_usb_file(mount_root, rel_path):
+def resolve_usb_file(mount_root, rel_path, extensions=None):
     """Resolve `rel_path` safely inside `mount_root`, rejecting symlinks, traversal and non-G-code files."""
     if not mount_root or not rel_path:
         return None
@@ -148,7 +150,7 @@ def resolve_usb_file(mount_root, rel_path):
     parts = [p for p in norm_rel.split("/") if p]
     if not parts or any(p in (".", "..") for p in parts):
         return None
-    if not is_gcode_filename(parts[-1]):
+    if not is_gcode_filename(parts[-1], extensions=extensions):
         return None
 
     root_real = os.path.realpath(mount_root)
@@ -170,7 +172,7 @@ def resolve_usb_file(mount_root, rel_path):
     return file_real
 
 
-def list_usb_files(mount_root, max_depth=MAX_SCAN_DEPTH, max_files=MAX_SCAN_FILES):
+def list_usb_files(mount_root, max_depth=MAX_SCAN_DEPTH, max_files=MAX_SCAN_FILES, extensions=None):
     """Scan `mount_root` for G-code files without following symlinks, bounded for low-RAM devices."""
     if not mount_root or not os.path.isdir(mount_root):
         return []
@@ -198,7 +200,7 @@ def list_usb_files(mount_root, max_depth=MAX_SCAN_DEPTH, max_files=MAX_SCAN_FILE
                     if depth < max_depth:
                         sub_rel = (rel_prefix + "/" + name) if rel_prefix else name
                         _walk(entry.path, sub_rel, depth + 1)
-                elif entry.is_file(follow_symlinks=False) and is_gcode_filename(name):
+                elif entry.is_file(follow_symlinks=False) and is_gcode_filename(name, extensions=extensions):
                     st = entry.stat(follow_symlinks=False)
                     rel = (rel_prefix + "/" + name) if rel_prefix else name
                     results.append({

@@ -115,6 +115,19 @@ To enable one:
 2. **Remove Rinkhals / back to stock:** run `rinkhals-uninstall` from the Rinkhals menu or SWU, or apply Anycubic's official stock firmware SWU as `aGVscF9zb3Nf/update.swu` on a **FAT32 + MBR** stick. If you removed Rinkhals first, running the LibreCubic3 uninstall SWU afterwards safely cleans the leftovers (`start.sh` rescue hook, `/useremain/open-kobra/rescue`, backups).
 3. **Reinstall Rinkhals:** make sure the stick is **FAT32 + MBR** and its root has no old `.disable-rinkhals` / `.enable-rinkhals` file. The LibreCubic3 install, uninstall and all-in-one scripts clean the internal `/useremain/update.swu` copy and the `/useremain/rinkhals/.reboot-marker` file, so `/useremain` does not fill up and the Rinkhals SWU installer is not silently skipped. Then copy the Rinkhals (or all-in-one) `aGVscF9zb3Nf/update.swu` to the stick and insert it.
 
+## Plotter macros
+
+All in `config/open_kobra_homing.cfg`; the screen calls them. Checked on the virtual printer with `sim/test_plot_sim.py` (`--mutate` removes each safety check and expects a failure).
+
+- `OK_PLOT_MODE ENABLE=0|1 [PEN=] [OFFSET_X=] [OFFSET_Y=] [LIFT=]`; the offset is pen tip minus nozzle.
+- `OK_PLOT_HOME`: cool to 50 °C, `G28`, cut filament in the head cold (`_OK_CUT_TIP_EXEC PULL=0`, the extruder does not move), bed mesh X15–247 Y3–235, applied at the pen tip at every height (`BED_MESH_OFFSET ... ZFADE=-1000`).
+- `OK_PLOT_PEN FITTED=0|1`, `OK_PLOT_GOTO_ZERO [X= Y=]`, `OK_PLOT_JOG Z=`, `OK_PLOT_ZERO`: fit the pen and take its zero.
+- `OK_PLOT_HOVER X= Y= | DX= DY=` (nozzle coordinates): move the pen above the paper, stops at the end of its reach. `OK_PLOT_FRAME XMIN= YMIN= XMAX= YMAX=` or `X1= Y1= ... X4= Y4=`.
+- `OK_PLOT_MARK`, `OK_PLOT_MEASURE_GOTO`, `OK_PLOT_MEASURE_DOWN`, `OK_PLOT_NUDGE X= Y=`, `OK_PLOT_MEASURE_SAVE`: draw a +, take the pen out, put the nozzle on the + and store the offset.
+- Left of the nozzle's X0 the head presses the cutter lever: allowed down to X-15 at 10 mm/s, and only after the filament was cut.
+- With a pen fitted `G28`, probing, `BED_MESH_CALIBRATE`, input shaper tests, chute and cutter moves are refused; heaters stay off while the mode is on. With LeviQ3 the fitted pen is remembered across restarts (`leviq3_plot_pen.json`).
+- In plotter mode `PAUSE`, `RESUME`, `CANCEL_PRINT` and `PRINT_END` do not heat, retract, purge or cut. Only files in `plotter-hazir/` can be started.
+
 ## Recovery
 
 If Rinkhals or an app makes the printer hang at boot, or you want to go back to the stock software:

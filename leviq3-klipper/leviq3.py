@@ -5,7 +5,7 @@
 # the leveling commands the touchscreen calls.
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import collections, contextlib, hashlib, json, logging, os
+import collections, contextlib, errno, hashlib, json, logging, os
 
 # LEVIQ_TEMP_OFFSET reference points, constants in the stock firmware
 TEMP_OFFSET_BASE = 140.
@@ -15,6 +15,18 @@ QUERY_TIMEOUT = 2.
 # z_offset values go to the config file with 3 decimals; two values closer
 # than this are the same value
 Z_OFFSET_TOLERANCE = 0.0006
+
+# Plotter mode (open_kobra_homing.cfg, [gcode_macro _OK_PLOT]).  A pen screwed
+# to the head reaches far below the nozzle: these move the head towards the bed
+PEN_COMMANDS = (
+    'G28.1', 'PROBE_ACCURACY', 'PROBE_CALIBRATE', 'SHAPER_CALIBRATE',
+    'TEST_RESONANCES', 'BASE_PROBE', 'BASE_BED_MESH_CALIBRATE',
+    'MANUAL_PROBE', 'Z_ENDSTOP_CALIBRATE', 'SCREWS_TILT_CALCULATE',
+    'BED_SCREWS_ADJUST', 'Z_TILT_ADJUST', 'DELTA_CALIBRATE')
+# and these heat; the value is the parameter that holds the temperature
+HEAT_COMMANDS = (
+    ('M104', 'S'), ('M109', 'S'), ('M140', 'S'), ('M190', 'S'),
+    ('SET_HEATER_TEMPERATURE', 'TARGET'), ('PID_CALIBRATE', 'TARGET'))
 
 
 class LeviQ3:
@@ -71,10 +83,19 @@ class LeviQ3:
         # fingerprints of the bed_mesh profiles the config file holds
         self.mesh_cfg_fps = {}
         self.probe = self.cs1237 = None
+        # exists while a pen is fitted; separate from the state file so that
+        # neither can lock or lose the other
+        self.pen_file = os.path.join(os.path.dirname(self.state_file),
+                                     'leviq3_plot_pen.json')
+        self.guarded_commands = set()
+        self.gcode.register_command('LEVIQ_PLOT_PEN', self.cmd_LEVIQ_PLOT_PEN,
+                                    desc=self.cmd_LEVIQ_PLOT_PEN_help)
         self.printer.register_event_handler('klippy:connect',
                                             self._handle_connect)
         self.printer.register_event_handler('klippy:ready',
                                             self._handle_ready)
+        self.printer.register_event_handler('stepper_enable:motor_off',
+                                            self._handle_motor_off)
         for name, func, desc in (
                 ('LEVIQ', self.cmd_LEVIQ, self.cmd_LEVIQ_help),
                 ('LEVIQ_SET_ZERO', self.cmd_LEVIQ_SET_ZERO,
@@ -114,6 +135,8 @@ class LeviQ3:
                 "leviq3 requires a [probe], [load_cell_probe], "
                 "or [probe_ks1] section")
         self.cs1237 = self.printer.lookup_object('cs1237', None)
+        # before any command is accepted
+        self._restore_plot_pen()
         # The probe holds the z_offset of the config file right now
         self.cfg_z_offset = self._get_zoffset()
         state = self._load_state()
@@ -173,6 +196,115 @@ class LeviQ3:
             logging.exception("leviq3: unreadable state file %s",
                               self.state_file)
             return {}
+
+    # Plotter mode
+    def _plot_state(self):
+        pm = self.printer.lookup_object('gcode_macro _OK_PLOT', None)
+        if pm is None:
+            return None
+        return (pm.get_status(self.reactor.monotonic())
+                if hasattr(pm, 'get_status') else getattr(pm, 'variables', {}))
+
+    def _pen_stored(self):
+        # the content does not matter: an empty or broken file counts too
+        try:
+            os.lstat(self.pen_file)
+        except OSError as e:
+            return e.errno != errno.ENOENT
+        return True
+
+    def _store_pen(self, pen):
+        if pen:
+            if not self._can_write_state_file():
+                raise OSError("state directory is not writable")
+            tmp = self.pen_file + '.tmp'
+            with open(tmp, 'w') as f:
+                json.dump({'plot_pen': 1}, f)
+                f.flush()
+                os.fsync(f.fileno())
+            os.rename(tmp, self.pen_file)
+        else:
+            try:
+                os.remove(self.pen_file)
+            except OSError as e:
+                if e.errno == errno.ENOENT:
+                    return
+                raise
+        fd = os.open(os.path.dirname(os.path.abspath(self.pen_file)),
+                     os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+    def _mark_pen_fitted(self):
+        pm = self.printer.lookup_object('gcode_macro _OK_PLOT', None)
+        if pm is not None:
+            pm.variables = dict(pm.variables, pen_fitted=1, zero_valid=0)
+
+    def _restore_plot_pen(self):
+        if self._pen_stored():
+            self._mark_pen_fitted()
+
+    cmd_LEVIQ_PLOT_PEN_help = "Internal: keep the pen fitted flag (STATE=0|1)"
+    def cmd_LEVIQ_PLOT_PEN(self, gcmd):
+        pen = bool(gcmd.get_int('STATE', minval=0, maxval=1))
+        try:
+            self._store_pen(pen)
+        except OSError:
+            logging.exception("leviq3: unable to update %s", self.pen_file)
+            self._mark_pen_fitted()    # not stored: stay on the safe side
+            raise self.printer.command_error(
+                "leviq3: pen state not saved, %s %s; to be safe"
+                " the pen counts as fitted"
+                % (self.pen_file, "could not be written" if pen else "could not be deleted"))
+
+    def _handle_motor_off(self):
+        # the head can be moved by hand now: the plotter's + mark is stale
+        pm = self.printer.lookup_object('gcode_macro _OK_PLOT', None)
+        if pm is not None and pm.variables.get('mark_valid'):
+            pm.variables = dict(pm.variables, mark_valid=0)
+
+    def _refuse_pen(self, name, gcmd):
+        st = self._plot_state()
+        if int(st.get('pen_fitted', 0) or 0):
+            raise self.printer.command_error(
+                "%s refused: pen fitted! Remove the pen first"
+                " (OK_PLOT_PEN FITTED=0)." % (name,))
+
+    def _refuse_heat(self, param):
+        def check(name, gcmd):
+            st = self._plot_state()
+            if not (int(st.get('active', 0) or 0)
+                    or int(st.get('pen_fitted', 0) or 0)):
+                return
+            if gcmd.get_float(param, 0.) > 0.:
+                raise self.printer.command_error(
+                    "%s refused: heaters stay off in plotter mode." % (name,))
+        return check
+
+    def _guard_command(self, name, check):
+        # Wrap a command that exists; rename_existing in the cfg would stop
+        # Klipper from starting where the command does not exist
+        if (name in self.guarded_commands
+                or name not in self.gcode.ready_gcode_handlers):
+            return
+        when_not_ready = name in self.gcode.base_gcode_handlers
+        desc = self.gcode.gcode_help.get(name)
+        orig = self.gcode.register_command(name, None)
+        def guarded(gcmd):
+            check(name, gcmd)
+            return orig(gcmd)
+        self.gcode.register_command(name, guarded, when_not_ready, desc=desc)
+        self.guarded_commands.add(name)
+
+    def _guard_plot_commands(self):
+        if self._plot_state() is None:
+            return
+        for name in PEN_COMMANDS:
+            self._guard_command(name, self._refuse_pen)
+        for name, param in HEAT_COMMANDS:
+            self._guard_command(name, self._refuse_heat(param))
 
     def _probe_section_name(self):
         if hasattr(self.probe, 'name'):
@@ -260,6 +392,7 @@ class LeviQ3:
         return hashlib.sha1(text.encode()).hexdigest()[:16]
 
     def _handle_ready(self):
+        self._guard_plot_commands()
         if not self.mesh_persist:
             return
         bed_mesh = self.printer.lookup_object('bed_mesh', None)
@@ -571,8 +704,18 @@ class LeviQ3:
         self._run("M109 S%f" % (self.extru_end_temp,))
         self._run("M107")
 
+    def _check_plot_guard(self, cmd_name):
+        st = self._plot_state()
+        if st is None:
+            return
+        if int(st.get('active', 0) or 0) != 0 or int(st.get('pen_fitted', 0) or 0) != 0:
+            raise self.printer.command_error(
+                "%s refused: plotter mode is active or pen is fitted"
+                % (cmd_name,))
+
     cmd_LEVIQ_AUTO_ZOFFSET_help = "Calculates the z_offset automatically"
     def cmd_LEVIQ_AUTO_ZOFFSET(self, gcmd):
+        self._check_plot_guard('LEVIQ_AUTO_ZOFFSET')
         is_save = gcmd.get_int('IS_SAVE', 1)
         retries = gcmd.get_int('RETRY_COUNT', self.retry_count)
         orig = self._get_zoffset()
@@ -678,6 +821,7 @@ class LeviQ3:
     # Leveling sequence
     cmd_LEVIQ_PREHEATING_help = "Automatic leveling function preheating"
     def cmd_LEVIQ_PREHEATING(self, gcmd):
+        self._check_plot_guard('LEVIQ_PREHEATING')
         # Each call starts from 60/170 like the stock command does
         self.bed_temp = gcmd.get_float('B', 60.)
         self.extru_temp = gcmd.get_float('S', 170.)
@@ -717,6 +861,7 @@ class LeviQ3:
 
     cmd_LEVIQ_WIPING_help = "Automatic leveling function wiping"
     def cmd_LEVIQ_WIPING(self, gcmd):
+        self._check_plot_guard('LEVIQ_WIPING')
         try:
             self.phase = 'wiping'
             if self.wipe_gcode:
@@ -736,6 +881,7 @@ class LeviQ3:
 
     cmd_LEVIQ_PROBE_help = "Automatic leveling function probe"
     def cmd_LEVIQ_PROBE(self, gcmd):
+        self._check_plot_guard('LEVIQ_PROBE')
         meshed = False
         self.phase = 'mesh'
         try:
@@ -759,6 +905,7 @@ class LeviQ3:
 
     cmd_LEVIQ_help = "Preheat, wipe the nozzle and probe the bed mesh"
     def cmd_LEVIQ(self, gcmd):
+        self._check_plot_guard('LEVIQ')
         try:
             self.cmd_LEVIQ_PREHEATING(gcmd)
             self.cmd_LEVIQ_WIPING(gcmd)

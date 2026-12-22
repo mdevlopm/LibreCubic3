@@ -11,6 +11,7 @@ Our own code in this repository is licensed under GPLv3 ([LICENSE](LICENSE)). Th
 | Rinkhals | <https://github.com/rinkhals-community/Rinkhals> | MIT, © Julien Batonnet and Rinkhals contributors. This repository contains no Rinkhals code. The **all-in-one release asset** contains Rinkhals 20261101_01 (`update-k2p-k3.swu`) unchanged, except that the last line of its installer, `reboot`, is replaced by `exit 0` so the other parts install before the single restart. |
 | vanilla-klipper app | <https://github.com/Kobra-S1/vanilla-klipper-swu> | Not in this repository. The **all-in-one release asset** contains its 2026-06-01 build (`app-vanilla-klipper-k2p-k3.swu`) unchanged. Its Klipper code is GPLv3 ([Klipper3d/klipper](https://github.com/Klipper3d/klipper)); the project itself has no license file. Source: the project's repository. |
 | Klipper | <https://github.com/Klipper3d/klipper> | GPLv3. `leviq3-klipper/` and `ace-driver/` are Klipper extensions. |
+| Toolhead body | `hardware/kobra3-toolhead-mod/body.stl` | Changed version of `backpieceanycubic.stl`, shared online by someone else; author and license unknown to us. If it is yours, open an issue: we will credit you or remove it. The other two models in that folder are our own. |
 | ACE protocol research | <https://github.com/printers-for-people/ACEResearch> | CC0. Protocol reference for `ace-standalone`. |
 
 `leviq3-klipper/leviq3.py` was written from scratch based on reverse-engineered behaviour of the LEVIQ commands in the stock firmware; it contains no copied stock code.

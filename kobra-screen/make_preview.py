@@ -177,6 +177,53 @@ def walk_preview_screens(lang, theme_name=None, on_shot=None):
         assert app.press("", icon="stop"); shot()                # 55 E-stop confirmation
         press("Vazgeç")
         app.back()
+        # Plotter mode screens (56..71)
+        app.select_tab("home")
+        app.plot_open(); shot()                                  # 56 plotter: prep
+        app.open("plot_settings"); shot()                        # 57 plotter: settings
+        app.back()
+        app.plot_active = True
+        app.plot_pen_fitted = True
+        app._plot_synced = True  # staged screens: no Klipper sync that would jump back to step 1
+        app.plot_step = "home"
+        app.plot_homing = True; shot()                           # 58 plotter: homing
+        app.plot_homing = False
+        app.plot_step = "pen"; shot()                            # 59 plotter: paper & pen
+        app.plot_step = "zero"; shot()                           # 60 plotter: pen zero
+        app.plot_step = "file"; shot()                           # 61 plotter: file list
+        app.plot_src_path = "logo.gcode"
+        app.plot_dst_rel = "plotter-hazir/logo_demo.gcode"
+        app.plot_result = {
+            "min": [20.0, 30.0], "max": [120.0, 110.0], "width": 100.0, "height": 80.0,
+            "seconds": 95.0, "strokes": 12, "pen_changes": 1, "draw_mm": 450.0, "travel_mm": 120.0,
+        }
+        printer.status["gcode_macro _OK_PLOT"]["zero_valid"] = 1
+        app.plot_step = "frame"; shot()                          # 62 plotter: frame
+        app.plot_step = "run"
+        printer.status["print_stats"].update(state="paused", filename="plotter-hazir/logo_demo.gcode", print_duration=35.0)
+        printer.status["virtual_sdcard"]["progress"] = 0.42
+        shot()                                                   # 63 plotter: paused drawing
+        printer.status["print_stats"]["state"] = "complete"
+        app.plot_step = "done"; shot()                           # 64 plotter: done
+        printer.status["print_stats"]["state"] = "standby"
+        # Measuring where the pen is (65..70)
+        printer.status["toolhead"]["homed_axes"] = "xyz"
+        app.plot_step = "mark"; shot()                           # 65 pen position: draw a +
+        app.plot_step = "unpen"; shot()                          # 66 pen position: remove the pen
+        press("Kalemi çıkardım"); shot()                         # 67 pen position: are you sure
+        press("Vazgeç")
+        app.plot_pen_fitted = False
+        app.plot_step = "lower"; shot()                          # 68 pen position: nozzle comes down
+        app.plot_step = "align"; shot()                          # 69 pen position: arrows
+        app.plot_pen_fitted = True
+        app.plot_offset_note = (23.4, -17.8)
+        app.plot_step = "pen"; shot()                            # 70 pen position: put the pen back
+        app.plot_offset_note = None
+        app.plot_step = "area"
+        app._plot_corners = [(5.0, 60.0)]; shot()                # 71 writable area: second corner
+        app._plot_corners = []
+        app.plot_active = False
+        app.plot_pen_fitted = False
         return count[0]
     finally:
         theme.apply_theme(theme.DEFAULT_THEME)

@@ -201,7 +201,27 @@ class _AppGcodeMixin:
             return False
         return True
 
+    @staticmethod
+    def _script_homes(script):
+        if not script:
+            return False
+        for raw_line in str(script).splitlines():
+            line = raw_line.split(";", 1)[0].split("#", 1)[0].strip()
+            if not line:
+                continue
+            cmd = line.split()[0].upper()
+            if cmd == "G28" or (cmd.startswith("G28") and not cmd[3:4].isdigit()):
+                return True
+        return False
+
     def gcode(self, script, done=None, on_error=None, urgent=False, timeout=300):
+        if getattr(self, "plot_pen_fitted", False) and self._script_homes(script):
+            self.notify(self.tr("Kalem takılıyken sıfırlama yapılamaz"))
+            return False
+        if getattr(self, "plot_active", False):
+            if self.script_heats_printer(script) or self.script_extrudes(script):
+                self.notify(self.tr("Plotter modu açık"))
+                return False
         if not self._check_extrusion_lock(script):
             return False
         if self.state.klippy in ("shutdown", "error"):
@@ -234,6 +254,9 @@ class _AppGcodeMixin:
     STARTUP_TOOL_MAX_BYTES = 256 * 1024
 
     def start_print(self, path):
+        if getattr(self, "plot_active", False):
+            self.notify(self.tr("Plotter modu açık"))
+            return False
         if getattr(self, "extrusion_lock", False):
             self.notify(self.tr("Ekstrüzyon kilidi açık"))
             return False
@@ -388,6 +411,8 @@ class _AppGcodeMixin:
             logging.warning("print options: could not set %s: %s", lines, exc)
 
     def resume_print(self):
+        if getattr(self, "plot_active", False):
+            return self.plot_resume()
         if getattr(self, "extrusion_lock", False):
             self.log_event("Ekstrüzyon engellendi: print_resume", severity="warn", source="gcode")
             self.notify(self.tr("Ekstrüzyon kilidi açık"))
@@ -448,6 +473,9 @@ class _AppGcodeMixin:
 
     def request_bed_remeasure(self):
         """"Yeniden ölç": heats the bed and nozzle, so it is locked by the heating lock and needs a confirmation."""
+        if getattr(self, "plot_active", False) or getattr(self, "plot_pen_fitted", False):
+            self.notify(self.tr("Plotter modu açık"))
+            return False
         if self.heating_lock:
             self.notify(self.tr("Isıtma kilidi açık"))
             return False

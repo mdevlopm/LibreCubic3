@@ -197,6 +197,7 @@ class FakePrinter:
             "toolhead": {"homed_axes": "", "position": [0.0, 0.0, 0.0, 0.0]},
             "fan": {"speed": 0.0},
             "gcode_move": {"homing_origin": [0.0, 0.0, 0.0, 0.0], "gcode_position": [0.0, 0.0, 0.0, 0.0],
+                           "position": [0.0, 0.0, 0.0, 0.0],
                            "speed_factor": 1.0, "extrude_factor": 1.0},
             "leviq3": {"z_offset": -0.165, "temp_comp": 0.0, "auto_zoffset_on_off": 0},
             "ace_state": {
@@ -243,6 +244,10 @@ class FakePrinter:
                 ]},
             "output_pin nozzle_light": {"value": 0.0},
             "output_pin logo_light": {"value": 1.0},
+            "gcode_macro _OK_PLOT": {
+                "active": 0, "pen_fitted": 0, "zero_valid": 0, "mesh_ready": 0,
+                "pen_z": 0.0, "offset_x": 0.0, "offset_y": 0.0, "lift": 3.0, "mark_valid": 0,
+            },
         }
         self.metadata = {"referenced_tools": [0], "filament_type": "PLA", "filament_colors": ["#E03030"],
                          "estimated_time": 5400, "layer_height": 0.2, "first_layer_height": 0.2, "object_height": 24.0,
@@ -462,6 +467,41 @@ class FakePrinter:
             self.respond("echo: " + cfg_message("OK_CAL: new values are pending",
                                                 "OK_CAL: new values are pending, SAVE_CONFIG was left to the caller"))
 
+    def _plot_z(self, z):
+        self.status["toolhead"]["position"][2] = z
+        self.status["gcode_move"]["gcode_position"][2] = z
+        self.status["gcode_move"]["position"][2] = z
+
+    def _plot_measure(self, cmd, named):
+        """The pen position macros: draw a +, the user removes the pen and nudges the nozzle onto it."""
+        pm = self.status["gcode_macro _OK_PLOT"]
+        if set("xyz") - set(self.status["toolhead"]["homed_axes"]):
+            raise ValueError(cmd + ": not homed")
+        if cmd == "OK_PLOT_MARK":
+            if not (pm.get("pen_fitted") and pm.get("zero_valid")):
+                raise ValueError("OK_PLOT_MARK needs a zeroed pen")
+            pm["mark_valid"] = 1
+            self.plot_nudged = [0.0, 0.0]
+            self._plot_z(80.0)
+            return
+        if pm.get("pen_fitted") or not pm.get("mark_valid"):
+            raise ValueError(cmd + ": remove the pen and draw the mark first")
+        if cmd == "OK_PLOT_MEASURE_GOTO":
+            self._plot_z(80.0)
+        elif cmd == "OK_PLOT_MEASURE_DOWN":
+            self._plot_z(2.0)
+        elif cmd == "OK_PLOT_NUDGE":
+            step = [float(named.get("X", 0.0)), float(named.get("Y", 0.0))]
+            if max(abs(v) for v in step) > 10.0:
+                raise ValueError("OK_PLOT_NUDGE: at most 10 mm")
+            self.plot_nudged = [a + b for a, b in zip(self.plot_nudged, step)]
+        else:
+            pm["offset_x"] = round(pm.get("offset_x", 0.0) + self.plot_nudged[0], 3)
+            pm["offset_y"] = round(pm.get("offset_y", 0.0) + self.plot_nudged[1], 3)
+            pm["zero_valid"] = 0
+            pm["mark_valid"] = 0
+            self._plot_z(80.0)
+
     def run_gcode(self, script):
         with self.lock:
             self.gcodes.append(script)
@@ -509,6 +549,83 @@ class FakePrinter:
                     self.run_calibration_step(CAL_STEP_MACROS[cmd])
                     if cmd != "OK_CAL_FLOW":
                         self.calibration_finish(self.save_on_finish and named.get("SAVE", "1") != "0")
+                elif cmd == "OK_PLOT_MODE":
+                    pm = self.status.setdefault("gcode_macro _OK_PLOT", {
+                        "active": 0, "pen_fitted": 0, "zero_valid": 0, "mesh_ready": 0,
+                        "pen_z": 0.0, "offset_x": 0.0, "offset_y": 0.0, "lift": 3.0,
+                    })
+                    if "ENABLE" in named:
+                        pm["active"] = int(float(named["ENABLE"]))
+                        if not pm["active"]:
+                            pm["pen_fitted"] = 0
+                            pm["zero_valid"] = 0
+                            pm["mesh_ready"] = 0
+                    if "PEN" in named:
+                        if int(float(named["PEN"])) != int(pm.get("pen_fitted", 0)):
+                            pm["zero_valid"] = 0
+                        pm["pen_fitted"] = int(float(named["PEN"]))
+                    for key, var in (("OFFSET_X", "offset_x"), ("OFFSET_Y", "offset_y")):
+                        if key in named and abs(float(named[key]) - float(pm.get(var, 0.0))) > 0.01:
+                            pm["zero_valid"] = 0
+                    if "OFFSET_X" in named:
+                        pm["offset_x"] = float(named["OFFSET_X"])
+                    if "OFFSET_Y" in named:
+                        pm["offset_y"] = float(named["OFFSET_Y"])
+                    if "LIFT" in named:
+                        pm["lift"] = float(named["LIFT"])
+                elif cmd == "OK_PLOT_HOME":
+                    pm = self.status.setdefault("gcode_macro _OK_PLOT", {})
+                    if pm.get("pen_fitted"):
+                        raise ValueError("Cannot home with pen fitted")
+                    self.status["extruder"]["target"] = 0.0
+                    self.status["heater_bed"]["target"] = 0.0
+                    self.status["toolhead"]["homed_axes"] = "xyz"
+                    self.status["toolhead"]["position"][:3] = [127.0, 245.0, 80.0]
+                    self.status["gcode_move"]["gcode_position"][:3] = [127.0, 245.0, 80.0]
+                    self.status["gcode_move"]["position"][:3] = [127.0, 245.0, 80.0]
+                    pm["mesh_ready"] = 1
+                elif cmd == "OK_PLOT_PEN":
+                    pm = self.status.setdefault("gcode_macro _OK_PLOT", {})
+                    pm["pen_fitted"] = int(float(named.get("FITTED", 0)))
+                    pm["zero_valid"] = 0
+                elif cmd == "OK_PLOT_GOTO_ZERO":
+                    self.status["toolhead"]["position"][:2] = [125.0, 125.0]
+                    self.status["gcode_move"]["gcode_position"][:2] = [125.0, 125.0]
+                    self.status["gcode_move"]["position"][:2] = [125.0, 125.0]
+                elif cmd == "OK_PLOT_JOG":
+                    dz = float(named.get("Z", 0.0))
+                    self.status["toolhead"]["position"][2] = round(self.status["toolhead"]["position"][2] + dz, 3)
+                    self.status["gcode_move"]["gcode_position"][2] = self.status["toolhead"]["position"][2]
+                    self.status["gcode_move"]["position"][2] = self.status["toolhead"]["position"][2]
+                elif cmd == "OK_PLOT_ZERO":
+                    pm = self.status.setdefault("gcode_macro _OK_PLOT", {})
+                    z = float(self.status["gcode_move"]["position"][2])
+                    pm["pen_z"] = z
+                    pm["zero_valid"] = 1
+                    lift = float(pm.get("lift", 3.0))
+                    self.status["toolhead"]["position"][2] = round(z + lift, 3)
+                    self.status["gcode_move"]["gcode_position"][2] = round(z + lift, 3)
+                    self.status["gcode_move"]["position"][2] = round(z + lift, 3)
+                elif cmd == "OK_PLOT_HOVER":
+                    pm = self.status["gcode_macro _OK_PLOT"]
+                    if not (pm.get("active") and pm.get("pen_fitted") and pm.get("zero_valid")):
+                        raise ValueError("OK_PLOT_HOVER needs a zeroed pen")
+                    pos = self.status["gcode_move"]["position"]
+                    x = float(named.get("X", pos[0] + float(named.get("DX", 0))))
+                    y = float(named.get("Y", pos[1] + float(named.get("DY", 0))))
+                    x = min(max(x, -15.0), 248.0, 250.0 - pm.get("offset_x", 0.0))
+                    y = min(max(y, -4.0, -pm.get("offset_y", 0.0)), 260.0)
+                    for p in (pos, self.status["toolhead"]["position"], self.status["gcode_move"]["gcode_position"]):
+                        p[:2] = [round(x, 3), round(y, 3)]
+                    self._plot_z(round(pm["pen_z"] + pm.get("lift", 3.0), 3))
+                elif cmd == "OK_PLOT_FRAME":
+                    pass
+                elif cmd == "OK_PLOT_PRESENT":
+                    if not self.status["gcode_macro _OK_PLOT"].get("zero_valid"):
+                        self._plot_z(max(80.0, self.status["toolhead"]["position"][2]))
+                elif cmd in ("OK_PLOT_MARK", "OK_PLOT_MEASURE_GOTO", "OK_PLOT_MEASURE_DOWN",
+                             "OK_PLOT_NUDGE", "OK_PLOT_MEASURE_SAVE"):
+                    self._plot_measure(cmd, named)
                 elif cmd == "SAVE_CONFIG":
                     self.save_config()
                 elif cmd == "TURN_OFF_HEATERS":

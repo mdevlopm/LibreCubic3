@@ -11,6 +11,7 @@ POLL_OBJECTS = {
     "fan": None, "gcode_move": None, "leviq3": None, "exclude_object": None, "bed_mesh": None,
     "ace_instance_0": None, "ace_state": None, "idle_timeout": None,
     "output_pin nozzle_light": None, "output_pin logo_light": None,
+    "gcode_macro _OK_PLOT": None,
 }
 EXTRUDE_STEPS = (1, 5, 10, 50)
 ACE_FEED_STEPS = (10, 50, 100, 500)

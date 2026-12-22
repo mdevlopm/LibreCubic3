@@ -13,6 +13,7 @@ On the printer and in this repository's folders the package keeps its internal n
 | **kobra-screen** | A new touchscreen UI for mainline Klipper + Moonraker (English / Turkish / German; dark, light and classic themes; four sections: Home, Control, Filament, Settings): printing (with bed mesh and Z probe on/off per print, and automatic ACE slot matching: each colour in the file goes to the loaded slot with the same material and the closest colour), temperatures, axes, files, ACE Pro slots and drying, Wi-Fi, USB file browser (copy, print, delete), wizards (Z-offset measurement, nozzle cleaning, cold pull, PID, input shaper), **printer calibration** under Settings → Calibration (nozzle and bed PID, LeviQ3 Z-offset, full bed mesh, input shaper, pressure-advance test tower; one run, saved once at the end), system status (CPU, memory, MCU load). Installed **disabled**. |
 | **ACE Pro driver** | Klipper driver for the ACE Pro: load/unload, drying, RFID, tangle protection, per-print tool-to-slot map (`ACE_SET_TOOL_MAP`), RFID recognition off while printing (like the stock software, so drying during a print keeps working). Based on [Kobra-S1/ACEPRO](https://github.com/Kobra-S1/ACEPRO) with fixes for USB disconnects, drying and error handling. With no ACE plugged in, the printer prints from an external spool like stock (tool changes are skipped, the normal runout sensor is used). |
 | **Print start and motion** | Stock Kobra 3 Y travel limit (260 mm) and X driver interpolation, a fast nozzle wipe on the silicone pad, purging only over the purge chute (80 mm at print start, then quick left-right strokes across the chute wiper so the filament does not stay on the nozzle), retraction before the nozzle moves over the bed. At print start it knows which filament is in the nozzle: the same tool is only primed, a different one is cut, retracted, loaded and purged over the chute, and every start ends with a purge line before the print. |
+| **Plotter mode** | Draw on paper with a pen in a [printed holder](hardware/kobra3-toolhead-mod/README.md), guided step by step on the screen. The printer converts Inkscape (Gcodetools) and LightBurn G-code itself and fits the drawing into the area you showed it. See [Plotter mode](#plotter-mode). |
 | **LeviQ3** | A mainline Klipper re-implementation of the stock firmware's automatic Z-offset (nozzle contact) and bed leveling commands. |
 | **numpy** | numpy built for the printer's CPU and C library, so Klipper's resonance measurement (`SHAPER_CALIBRATE`) works on the printer itself. |
 | **Boot guard** | If a Rinkhals or Klipper update deletes the LeviQ3 files, restores them at boot; if it cannot, it makes sure Klipper still starts. |
@@ -49,7 +50,7 @@ The package never writes to Anycubic's stock files; it only adds files to the Ri
   </tr>
 </table>
 
-**All 55 screens, one per page:** [docs/screenshots](docs/screenshots/README.md) · **everything on one sheet:** [sheet.png](docs/screenshots/sheet.png)
+**All 71 screens, one per page:** [docs/screenshots](docs/screenshots/README.md) · **everything on one sheet:** [sheet.png](docs/screenshots/sheet.png)
 
 ## Requirements
 
@@ -115,6 +116,26 @@ To update, repeat step 2 with the new version's zip. Your settings are kept.
 
 > After updating Rinkhals or the vanilla-klipper app, install LibreCubic3 once more: those updates reset Klipper's extension folder. The boot guard restores LeviQ3, but the ACE driver and numpy need a reinstall.
 
+## Plotter mode
+
+![Plotter mode: showing the writable area](docs/screenshots/71-plotter-writable-area.png)
+
+You need the `kobra-screen` UI, a pen holder ([3D models](hardware/kobra3-toolhead-mod/README.md)) and tape or magnets for the paper. The pen is fixed with a screw, no spring needed: the bed mesh is applied to the pen tip while drawing.
+
+1. **Plotter mode** on the home screen. The pen must be off and the bed empty.
+2. The nozzle cools below 50 °C, the axes are homed and the bed is measured. Filament in the head is cut cold and stays where it is, so that the cutter blade is not forced if the head comes to its lever while drawing. Nothing is heated.
+3. Fix the paper (the first time it must cover the middle of the bed) and fasten the pen, tip lower than the nozzle.
+4. Lower the pen until it touches the paper.
+5. **Writable area, asked once:** move the pen to the four corners with the arrows and tap **This corner**. The printer goes to the likely place of the next corner by itself. The area is remembered; change it in the plotter settings. **Skip** means: the paper lies against the front right corner of the bed.
+6. Choose the file. The drawing is centred in the area, turned if the paper lies at an angle, and made smaller (never larger) if it does not fit.
+7. **Show frame** goes around the outline with the pen up, **Start drawing** draws. Pause, pen change and Z fine adjustment work while drawing.
+
+With the pen holder of this repository the pen reaches 217 × 204 mm (X 33–250, Y 0–204); about 5 cm at the rear of the bed stay out of reach.
+
+**Files:** save as `.gcode` or `.nc`; `.ngc` is accepted only from a USB stick. The pen goes up and down with Z (Inkscape Gcodetools) or with `M3`/`M4`/`M5` and `S` (LightBurn, GRBL). 3D print files are refused.
+
+**Safety:** while a pen is fitted, homing, probing, heating and every move to the purge chute or cutter are refused, also after a restart. Take the pen out before you confirm it on the screen.
+
 ## Uninstalling
 
 1. Delete the old `aGVscF9zb3Nf` folder from the USB stick.
@@ -161,6 +182,7 @@ The UI text-fit tests need the printer's font (`AlibabaSans-Regular.ttf`). It is
 | `ace-driver/` | Klipper ACE Pro driver |
 | `leviq3-klipper/` | LeviQ3 Klipper extension |
 | `ace-standalone/` | Standalone ACE Pro web panel |
+| `hardware/kobra3-toolhead-mod/` | 3D models: pen holder, 6015 blower holder, body with 3010 fan |
 | `tools/ace-fw/` | Advanced: ACE Pro dryer cool-down patch and a reset-cause diagnostic image (details inside; needs SSH) |
 | `tools/numpy-uclibc/` | How the bundled numpy was built |
 

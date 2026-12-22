@@ -3,6 +3,7 @@
 import os
 
 from . import i18n, tool_map, usb_files
+from .app_plotter import is_plotter_output
 from .screens_common import (
     FILES_PER_PAGE, HISTORY_PER_PAGE, _format_date, _format_filament_mm, _format_size, duration, section,
     status_badge,
@@ -12,7 +13,10 @@ from .widgets import Button, Card, Icon, Label, MeshSurface, Picture, Row, Rule,
 
 def files(app, arg):
     is_usb = getattr(app, "file_source", "printer") == "usb"
-    raw = list((app.usb_files if is_usb else app.state.files) or ())
+    if is_usb:
+        raw = list(app.usb_files or ())
+    else:
+        raw = [f for f in (app.state.files or ()) if not is_plotter_output(f.get("path"))]
     if app.file_sort == "oldest":
         items = sorted(raw, key=lambda f: f.get("modified", 0))
     elif app.file_sort == "name":
@@ -152,7 +156,7 @@ def file(app, path):
     plan = app.print_tool_plan(path, meta=meta) if meta else None
     if plan is not None:
         rows.append(tool_map_row(app, path, plan))
-    locked = bool(app.heating_lock)
+    locked = bool(app.heating_lock) or bool(getattr(app, "plot_active", False))
     can_start = app.idle and not locked and not tool_map.unresolved(plan)
     is_active_print = app.printing and app.get("print_stats", "filename", "") == path
     can_delete = app.state.connected and not is_active_print
@@ -185,7 +189,7 @@ def usb_file(app, rel_path):
     date_txt = _format_date(item.get("modified"), with_year=True)
     on_printer = any(f.get("path") == dest_name for f in (app.state.files or ()))
     copying = bool(app.usb_copying)
-    locked = bool(app.heating_lock)
+    locked = bool(app.heating_lock) or bool(getattr(app, "plot_active", False))
     can_copy = app.state.connected and not copying
     can_print = app.idle and not locked and not copying
 
@@ -438,7 +442,7 @@ def history_detail_page(app, job_id):
             Icon("warning", "small", "warn", weight=0.2),
             Label(app.tr("Filament yetersiz: kalan %.0f g") % sp["remaining_g"], size="small", color="warn", weight=1.8),
         ])], color="surface2", border="warn", pad=6, gap=0))
-    locked = bool(app.heating_lock)
+    locked = bool(app.heating_lock) or bool(getattr(app, "plot_active", False))
     rows.append(Row(48, [Button(app.tr("Tekrar yazdır"), app.when(app.idle and exists and not locked, reprint),
                                 "primary", icon="lock" if locked else "play")]))
     return rows
@@ -457,7 +461,7 @@ def bed_mesh_badge(app, mesh):
 def bed_mesh_page(app, arg):
     """Helix-style: rating badge on top, one big 3D surface the finger can turn, "Re-measure" at the bottom."""
     mesh = app.bed_mesh_data()
-    locked = bool(app.heating_lock)
+    locked = bool(app.heating_lock) or bool(getattr(app, "plot_active", False)) or bool(getattr(app, "plot_pen_fitted", False))
     remeasure = Button(app.tr("Yeniden ölç"), app.when(app.idle and not locked, app.request_bed_remeasure),
                        "card", icon="lock" if locked else "refresh")
     if mesh is None:

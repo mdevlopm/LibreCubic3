@@ -223,3 +223,67 @@ All screens on one sheet: [dark](sheet.png) · [light](sheet-light.png) · [clas
 ### 55. Emergency stop confirmation
 
 ![Emergency stop confirmation](55-emergency-stop-confirmation.png)
+
+### 56. Plotter: preparation
+
+![Plotter: preparation](56-plotter-preparation.png)
+
+### 57. Plotter settings
+
+![Plotter settings](57-plotter-settings.png)
+
+### 58. Plotter: homing and bed mesh
+
+![Plotter: homing and bed mesh](58-plotter-homing-and-bed-mesh.png)
+
+### 59. Plotter: paper and pen
+
+![Plotter: paper and pen](59-plotter-paper-and-pen.png)
+
+### 60. Plotter: pen zero
+
+![Plotter: pen zero](60-plotter-pen-zero.png)
+
+### 61. Plotter: file
+
+![Plotter: file](61-plotter-file.png)
+
+### 62. Plotter: frame
+
+![Plotter: frame](62-plotter-frame.png)
+
+### 63. Plotter: drawing paused
+
+![Plotter: drawing paused](63-plotter-drawing-paused.png)
+
+### 64. Plotter: done
+
+![Plotter: done](64-plotter-done.png)
+
+### 65. Pen position: draw a +
+
+![Pen position: draw a +](65-pen-position-draw-a.png)
+
+### 66. Pen position: remove the pen
+
+![Pen position: remove the pen](66-pen-position-remove-the-pen.png)
+
+### 67. Pen position: confirmation
+
+![Pen position: confirmation](67-pen-position-confirmation.png)
+
+### 68. Pen position: lower the nozzle
+
+![Pen position: lower the nozzle](68-pen-position-lower-the-nozzle.png)
+
+### 69. Pen position: align
+
+![Pen position: align](69-pen-position-align.png)
+
+### 70. Pen position: put the pen back
+
+![Pen position: put the pen back](70-pen-position-put-the-pen-back.png)
+
+### 71. Plotter: writable area
+
+![Plotter: writable area](71-plotter-writable-area.png)

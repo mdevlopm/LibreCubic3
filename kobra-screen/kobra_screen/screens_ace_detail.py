@@ -42,7 +42,7 @@ def slot(app, index):
             Row(18, [Label(cname, size="tab", color="text" if active else "muted", align="center")]),
         ], gap=0)
 
-    locked = bool(app.heating_lock)  # ACE change/unload macros heat the nozzle (M109)
+    locked = bool(app.heating_lock) or bool(getattr(app, "plot_active", False))  # ACE change/unload macros heat the nozzle (M109)
     sp = app.spool_info(str(index))
     if sp["configured"]:
         spool_lbl = app.tr("Kalan: %.0fg") % sp["remaining_g"]
@@ -127,7 +127,7 @@ def slot_detail(app, index):
         extra_info = app.tr("T%d · Feed assist: %s") % (tool, app.tr("açık") if fa_active else app.tr("kapalı"))
 
     feed_spd, retract_spd = _ace_speeds(app, ace)
-    can_move = app.idle and not ace_busy and not fa_active
+    can_move = app.idle and not ace_busy and not fa_active and not bool(getattr(app, "plot_active", False))
     stopping_kind = app.ace_stopping_kind()
     stopping_feed = stopping_kind == "feed"
     stopping_retract = stopping_kind == "retract"
@@ -362,7 +362,7 @@ def _ace_ops_view(app, ace):
                     lambda: app.ace_gcode("ACE_RESET_PERSISTENT_INVENTORY", app.tr("Envanter sıfırlandı")), "danger")
 
     stopping_assist = app.ace_stopping_kind() == "assist"
-    locked = bool(app.heating_lock)  # these macros heat the nozzle (M109)
+    locked = bool(app.heating_lock) or bool(getattr(app, "plot_active", False))  # these macros heat the nozzle (M109)
     return [
         Card([
             section(app.tr("Birim İşlemleri")),

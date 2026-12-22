@@ -628,6 +628,8 @@ printf '[extruder]\nmax_temp: 295\n' > "$E2E/useremain/home/rinkhals/printer_dat
 printf '{"max_temp": 52}\n' > "$E2E/useremain/home/rinkhals/apps/ace-standalone/config.json"
 : > "$E2E/useremain/home/rinkhals/apps/ace-standalone.enabled"
 printf '{"z_offset": 0.875}\n' > "$E2E/useremain/home/rinkhals/printer_data/config/leviq3_state.json"
+printf '{"plot_pen": 1}\n' > "$E2E/useremain/home/rinkhals/printer_data/config/leviq3_plot_pen.json"
+: > "$E2E/useremain/home/rinkhals/printer_data/config/leviq3_plot_pen.json.tmp"
 
 # Reinstall once while leviq3.cfg and open_kobra_homing.cfg are unedited -> no .new created
 run_swu_on_fake_root "$INSTALL_SWU" "$E2E" >/dev/null
@@ -654,6 +656,7 @@ has_lit "$E2E/useremain/home/rinkhals/apps/ace-standalone/config.json" '"max_tem
 [ -f "$E2E/useremain/home/rinkhals/apps/ace-standalone.enabled" ] || fail "Yan işaretçi ace-standalone.enabled korunmalıydı"
 has_lit "$E2E/useremain/home/rinkhals/printer_data/config/open_kobra_limits.cfg" "max_temp: 295" || fail "open_kobra_limits.cfg korunmadı"
 has_lit "$E2E/useremain/home/rinkhals/printer_data/config/printer.klipper.cfg" "z_offset = 0.875" || fail "Yeniden kurulum SAVE_CONFIG z_offset'i bozdu"
+[ -f "$E2E/useremain/home/rinkhals/printer_data/config/leviq3_plot_pen.json" ] || fail "Yeniden kurulum kalem takılı işaretini sildi"
 
 BAK_COUNT=$(find "$E2E/useremain/bak" -maxdepth 1 -type d -name 'open-kobra-[0-9]*' | wc -l)
 [ "$BAK_COUNT" -le 2 ] || fail "Tarihli yedek sayısı 2 ile budanmalıydı (mevcut: $BAK_COUNT)"
@@ -683,6 +686,8 @@ for GONE in \
     "$E2E/useremain/home/rinkhals/printer_data/config/leviq3.cfg" \
     "$E2E/useremain/home/rinkhals/printer_data/config/leviq3.cfg.new" \
     "$E2E/useremain/home/rinkhals/printer_data/config/leviq3_state.json" \
+    "$E2E/useremain/home/rinkhals/printer_data/config/leviq3_plot_pen.json" \
+    "$E2E/useremain/home/rinkhals/printer_data/config/leviq3_plot_pen.json.tmp" \
     "$E2E/useremain/home/rinkhals/printer_data/config/open_kobra_homing.cfg" \
     "$E2E/useremain/home/rinkhals/printer_data/config/open_kobra_homing.cfg.new" \
     "$E2E/useremain/home/rinkhals/printer_data/config/open_kobra_limits.cfg" \
@@ -3694,6 +3699,7 @@ def render_macro(name, printer_state, params=None):
     if sec in printer_state and isinstance(printer_state[sec], dict):
         env.update(printer_state[sec])
     env["params"] = _Obj(params or {})
+    env["rawparams"] = " ".join(f"{k}={v}" for k, v in (params or {}).items())
     env["printer"] = printer_state
     infos = []
     env["action_respond_info"] = lambda msg: (infos.append(str(msg)), "")[1]
@@ -3858,6 +3864,7 @@ def render_real(name, printer_state, params=None):
     if sec in printer_state and isinstance(printer_state[sec], dict):
         env.update(_plain(printer_state[sec]))
     env["params"] = {str(k).upper(): v for k, v in (params or {}).items()}
+    env["rawparams"] = " ".join(f"{k}={v}" for k, v in (params or {}).items())
     env["printer"] = _plain(printer_state)
     infos = []
     env["action_respond_info"] = lambda msg: (infos.append(str(msg)), "")[1]
@@ -4457,7 +4464,7 @@ class _FakeAce:
         self.sync(sim)
         sim.run_macro("_ACE_POST_TOOLCHANGE", {"PURGELENGTH": "40", "PURGESPEED": "300", "PURGED_AMOUNT": "10", "PURGE_MAX_CHUNK_LENGTH": "150"})
 
-_LEAF_MACROS = {"NOZZLE_WIPE_SEQUENCE", "G28"}   # not part of this check: recorded, not rendered
+_LEAF_MACROS = {"NOZZLE_WIPE_SEQUENCE", "G28", "BED_MESH_CALIBRATE", "PROBE"}   # not part of this check: recorded, not rendered
 
 class _Sim:
     def __init__(self, state, ace):
@@ -5123,6 +5130,15 @@ case "$SIM_RC" in
     0) pass "Sanal yazıcıda baskı başlangıcı geçti" ;;
     77) echo "   ATLANDI: sanal yazıcı dosyaları bu bilgisayarda yok (yukarıdaki listeye bakın)" ;;
     *) fail "Sanal yazıcıda baskı başlangıcı hatalı" ;;
+esac
+
+echo "25d. Sanal yazıcı: plotter modu ve duraklatma zamanlayıcısı..."
+PLOT_SIM_RC=0
+python3 "$PROJECT_ROOT/sim/test_plot_sim.py" || PLOT_SIM_RC=$?
+case "$PLOT_SIM_RC" in
+    0) pass "Sanal yazıcıda plotter modu geçti" ;;
+    77) echo "   ATLANDI: sanal yazıcı dosyaları bu bilgisayarda yok (yukarıdaki listeye bakın)" ;;
+    *) fail "Sanal yazıcıda plotter modu hatalı" ;;
 esac
 
 echo "26. kobra-screen/app.sh harici girdi POSIX/BusyBox/shellcheck denetimi (kapsam dışı dosya)..."

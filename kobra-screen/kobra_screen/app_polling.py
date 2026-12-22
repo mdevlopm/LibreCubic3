@@ -110,6 +110,7 @@ class _AppPollingMixin:
             ps_info.get("total_layer") if isinstance(ps_info, dict) else None,
             int(round(float(vsd.get("progress") or 0.0) * 1000)),
             tuple(round(float(v), 2) for v in (gm.get("gcode_position") or ())[:3]),
+            tuple(round(float(v), 2) for v in (gm.get("position") or ())[:3]),
             round(float(gm.get("speed_factor") or 1.0), 2),
             round(float(gm.get("extrude_factor") or 1.0), 2),
             tuple(round(float(v), 3) for v in (gm.get("homing_origin") or ())[:3]),
@@ -132,6 +133,10 @@ class _AppPollingMixin:
             bm_snap,
             self.ace_stopping_kind(),
             bool(self.heating_lock),
+            bool(self.plot_active),
+            bool(self.plot_pen_fitted),
+            self.plot_step,
+            self._freeze_value(st.get("gcode_macro _OK_PLOT")) if st.get("gcode_macro _OK_PLOT") else None,
         )
         self._visual_snapshot_taken = True
         return snap
@@ -144,12 +149,15 @@ class _AppPollingMixin:
         beep_to_play = None
         deduct_usages = []
         need_totals = False
+        need_plot_sync = False
+        need_plot_save = False
         with self._refresh_lock:
             with self._lock:
                 need_settings = not bool(self.state.settings)
                 need_macros = self.state.macros is None  # the object list could not be read: ask again
                 self._poll_counter += 1
                 poll_idx = self._poll_counter
+                pen_gen = self._plot_pen_gen
             try:
                 info = self.client.info()
                 klippy = info.get("state", "?")
@@ -183,9 +191,16 @@ class _AppPollingMixin:
                         if new_status is not None:
                             self.state.status = new_status
                         self._limits_rollback = None
+                        need_plot_save = self._plot_adopt_pen_locked(new_status, pen_gen)
+                        job_state = ((new_status or {}).get("print_stats") or {}).get("state")
+                        if (not self._plot_synced and (self.plot_active or self.plot_pen_fitted)
+                                and job_state not in ("printing", "paused") and not self.plot_homing):
+                            self._plot_synced = True
+                            need_plot_sync = True
                     else:
                         self.state.settings = {}
                         self.state.macros = frozenset()
+                        self._plot_synced = False
                         if self._limits_rollback is not None and not self._rolling_back:
                             prev_content, deadline = self._limits_rollback
                             if klippy == "error" or time.monotonic() >= deadline:
@@ -264,6 +279,7 @@ class _AppPollingMixin:
                         if not self.history_totals or (self._clock() - self._last_totals_poll >= 60.0):
                             need_totals = True
                     if klippy == "ready" and new_status is not None:
+                        self._plot_poll_update_locked(new_status, prev_pstate)
                         self._update_dryer_cooling_locked(new_status)
                         self._reconcile_ace_stopping_locked(new_status)
                     new_snap = self._visual_snapshot()
@@ -277,6 +293,7 @@ class _AppPollingMixin:
                     prev_conn = self._prev_connected
                     self.state.connected = False
                     self.cal_note_klippy(False, connected=False)
+                    self._plot_synced = False
                     self.state.settings = {}
                     self.state.macros = frozenset()
                     self.state.klippy_message = str(exc)
@@ -342,6 +359,13 @@ class _AppPollingMixin:
             finally:
                 self._secondary_lock.release()
 
+        if need_plot_save:
+            try:
+                self._save_plotter_settings()
+            except OSError as exc:
+                self.notify(self.tr("Ayar kaydedilemedi: %s") % exc)
+        if need_plot_sync:
+            self.plot_sync()
         for msg, sev, src in events_to_log:
             self.log_event(msg, severity=sev, source=src)
         for spool_key, used_mm in deduct_usages:

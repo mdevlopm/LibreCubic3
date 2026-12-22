@@ -73,7 +73,9 @@ oresp = gcodemod.GCodeDispatch.respond_raw
 def resp(self, msg): ev('msg', VT[0], s=msg); return oresp(self, msg)
 gcodemod.GCodeDispatch.respond_raw = resp
 # --- virtual bed under the probe
-def bed(x, y): return JOB.get('bed_z', 0.) + 0.0004 * (x - 127.) - 0.0003 * (y - 127.)
+def bed(x, y):
+    dome = JOB.get('bed_dome', 0.) * math.cos(math.pi * (x - 127.) / 250.) * math.cos(math.pi * (y - 127.) / 250.)
+    return JOB.get('bed_z', 0.) + JOB.get('bed_sx', 0.0004) * (x - 127.) + JOB.get('bed_sy', -0.0003) * (y - 127.) + dome
 opm = homing.PrinterHoming.probing_move
 def pm(self, mcu_probe, pos, speed):
     pos = list(pos); th = self.printer.lookup_object('toolhead'); pos[2] = bed(pos[0], pos[1])
@@ -81,6 +83,11 @@ def pm(self, mcu_probe, pos, speed):
     r = opm(self, mcu_probe, pos, speed); ev('probe', th.print_time, x=round(pos[0], 2), y=round(pos[1], 2), T=round(SIM.ext.smoothed_temp, 1)); return r
 homing.PrinterHoming.probing_move = pm
 SIM = None
+from extras import force_move
+omm = force_move.ForceMove.manual_move
+def mm(self, stepper, dist, speed, accel=0.):
+    ev('force', VT[0], s=stepper.get_name(), d=dist); return omm(self, stepper, dist, speed, accel)
+force_move.ForceMove.manual_move = mm
 mcu.MCU.estimated_print_time = lambda self, et: et
 class Sim:
     def __init__(self, printer):
@@ -92,6 +99,7 @@ class Sim:
         self.r.register_timer(self.tick, self.r.NOW)
         self.sens = printer.lookup_object('filament_switch_sensor filament_runout_nozzle')
         self.sens.runout_helper.note_filament_present(VT[0], JOB.get('filament', True))
+        self._runout_pending = JOB.get('trigger_runout', None)
         self.r.register_callback(self.go, VT[0] + 5.)
         # a G-code error must stop the print like on the printer, not end klippy (batch mode does that)
         for n in ('gcode', 'gcode_io'): printer.lookup_object(n).is_fileinput = False
@@ -104,26 +112,65 @@ class Sim:
             h.stats(et); pw = h.last_pwm_value
             self.T[h] += dt * (up * pw - loss * (self.T[h] - 25.))
             h.temperature_callback(self.r.monotonic() + .1, self.T[h])
-        ev('T', et, pw=[round(h.last_pwm_value,2) for h in self.T], vm=round(self.ext.verify_mainthread_time,1), pt=round(self.p.lookup_object('toolhead').print_time,1), est=round(self.ext.mcu_pwm.get_mcu().estimated_print_time(et),1), e=round(self.T[self.ext], 1), et_=self.ext.target_temp, b=round(self.T[self.bedh], 1))
+        ev('T', et, pw=[round(h.last_pwm_value,2) for h in self.T], vm=round(self.ext.verify_mainthread_time,1), pt=round(self.p.lookup_object('toolhead').print_time,1), est=round(self.ext.mcu_pwm.get_mcu().estimated_print_time(et),1), e=round(self.T[self.ext], 1), et_=self.ext.target_temp, b=round(self.T[self.bedh], 1), bt_=self.bedh.target_temp)
         return et + .3
+    def _wait_sd(self):
+        vsd = self.p.lookup_object('virtual_sdcard'); st = self.p.lookup_object('print_stats')
+        it = self.p.lookup_object('idle_timeout'); t_start = None; fired = False
+        while vsd.is_active():
+            if self._runout_pending is not None:
+                if st.get_status(VT[0])['state'] == 'printing' and it.get_status(VT[0])['state'] == 'Printing':
+                    if t_start is None: t_start = VT[0]
+                    if VT[0] - t_start >= float(self._runout_pending):
+                        self._runout_pending = None; fired = True
+                        ev('runout', VT[0])
+                        self.sens.runout_helper.note_filament_present(VT[0], False)
+                self.r.pause(self.r.monotonic() + 0.2)
+            else:
+                self.r.pause(self.r.monotonic() + 1.)
+        if fired:
+            pr = self.p.lookup_object('pause_resume')
+            t_end = VT[0] + 10.
+            while VT[0] < t_end and not pr.get_status(VT[0])['is_paused']:
+                self.r.pause(self.r.monotonic() + 0.2)
+            self.r.pause(self.r.monotonic() + 1.0)
+        s = st.get_status(VT[0])['state']
+        ev('state', VT[0], s=s, mesh=self.p.lookup_object('bed_mesh').get_status()['profile_name'])
     def go(self, et):
-        g = self.p.lookup_object('gcode')
+        g = self.p.lookup_object('gcode'); vsd = self.p.lookup_object('virtual_sdcard')
         ok = True
         try:
             for l in JOB['script']:
+                if l.startswith('@SLEEP '):
+                    ev('script', VT[0], s=l); self.r.pause(self.r.monotonic() + float(l.split()[1])); continue
+                if l.startswith('@FILAMENT '):
+                    self.sens.runout_helper.note_filament_present(VT[0], l.endswith('1')); self.r.pause(self.r.monotonic() + 1.); continue
+                if l == '@VARS':
+                    ev('vars', VT[0], plot=dict(self.p.lookup_object('gcode_macro _OK_PLOT').variables)); continue
+                if l.startswith('@TRY '):
+                    cmd = l[5:]; ev('script', VT[0], s=l)
+                    try:
+                        g.run_script(cmd)
+                        if cmd.startswith(('SDCARD_PRINT', 'RESUME')) and vsd.is_active(): self._wait_sd()
+                        self.p.lookup_object('toolhead').wait_moves()
+                        ev('try', VT[0], cmd=cmd, ok=True)
+                    except Exception as e:
+                        ev('try', VT[0], cmd=cmd, ok=False, s=str(e))
+                    continue
                 ev('script', VT[0], s=l); g.run_script(l)
-                if l.startswith('SDCARD_PRINT'):
-                    st = self.p.lookup_object('print_stats')
-                    while 1:
-                        self.r.pause(self.r.monotonic() + 1.); s = st.get_status(VT[0])['state']
-                        if s not in ('printing', 'standby'): break
-                    ev('state', VT[0], s=s, mesh=self.p.lookup_object('bed_mesh').get_status()['profile_name'])
+                if l.startswith(('SDCARD_PRINT', 'RESUME')) and vsd.is_active():
+                    self._wait_sd()
                 self.p.lookup_object('toolhead').wait_moves()
         except Exception as e:
             ok = False; ev('error', VT[0], s=str(e)); logging.exception('sim')
         th = self.p.lookup_object('toolhead'); gm = self.p.lookup_object('gcode_move').get_status(VT[0])
+        bm = self.p.lookup_object('bed_mesh'); it = self.p.lookup_object('idle_timeout')
+        pm = self.p.lookup_object('gcode_macro _OK_PLOT', None)
         ev('end', VT[0], ok=ok, abs=gm['absolute_coordinates'], absE=gm['absolute_extrude'], pos=list(gm['gcode_position']),
-           fan=self.fan.last_fan_value, accel=th.max_accel, vmax=th.max_velocity, scv=th.square_corner_velocity, mcr=th.min_cruise_ratio, tgt=self.ext.target_temp, origin=list(gm['homing_origin']))
+           fan=self.fan.last_fan_value, accel=th.max_accel, vmax=th.max_velocity, scv=th.square_corner_velocity, mcr=th.min_cruise_ratio,
+           tgt=self.ext.target_temp, btgt=self.bedh.target_temp, origin=list(gm['homing_origin']),
+           filament=bool(self.sens.runout_helper.filament_present), homed=th.get_status(VT[0])['homed_axes'], idle=it.idle_timeout, mesh_tf=bm.tool_offset,
+           plot=dict(pm.variables) if pm else None)
         self.p.request_exit('exit')
 opc = klippy.Printer._connect
 def conn(self, et):

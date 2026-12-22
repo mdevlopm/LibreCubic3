@@ -80,6 +80,14 @@ The emergency stop is a small button in every page's title bar; it turns red whi
 
 Settings → Calibration → Printer calibration calls the open-kobra macros on the printer: `OK_FULL_CALIBRATION` (several steps, saved once at the end), or one of `OK_CAL_PID_NOZZLE`, `OK_CAL_PID_BED`, `OK_CAL_ZOFFSET`, `OK_CAL_MESH`, `OK_CAL_SHAPER`. `OK_CAL_FLOW` prints a pressure-advance test tower; it does not measure anything, you read the best height yourself. A calibration cannot start while printing, while another wizard or calibration runs, or while the heating lock is on. **Cancel** sends an emergency stop after a confirmation, because Klipper cannot stop a running macro. If a run fails the screen offers **Turn heaters off**.
 
+## Plotter mode
+
+`plot_convert.py` (runs as its own process with `nice -n 19`; turns Inkscape/LightBurn G-code into files in `plotter-hazir/`, the last 5 are kept), `app_plotter.py` (state machine, settings) and `screens_plotter.py` (pages).
+
+- Steps of the `plotter` page: `prep`, `home`, `pen`, `zero`, `area` (four corners of the writable area, once), `mark`/`unpen`/`lower`/`align` (optional: measure the pen position), `file`, `frame`, `run`, `done`. `plot_settings` holds lift, speeds, pen X/Y, writable area and placement.
+- While the mode is on, 3D printing, heating, filament, calibration and plain `G28` buttons are disabled.
+- Keys in `kobra-screen.config`: `plot_active`, `plot_pen_fitted`, `plot_offset_x` (`48.0`), `plot_offset_y` (`-56.0`), `plot_offset_measured`, `plot_lift` (`3.0`), `plot_draw_speed` (`50.0`), `plot_travel_speed` (`150.0`), `plot_placement` (`"center"` / `"keep"`), `plot_area_mode` (`""` / `"points"` / `"corner"`), `plot_area_points` (nozzle X/Y of the corners).
+
 ## Settings
 
 The Moonraker host and port and the UI language (`language`: `"en"` / `"tr"` / `"de"`) and theme (`theme`: `clean_dark` / `light` / `classic`) can be changed in the Rinkhals app settings, on the screen under **Settings → Screen**, or in `/useremain/home/rinkhals/apps/kobra-screen.config`.

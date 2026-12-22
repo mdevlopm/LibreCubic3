@@ -57,7 +57,8 @@ PAGE_TITLES = {"grp_printer": "Yazıcı", "grp_calibration": "Kalibrasyon", "grp
                "history": "Baskı geçmişi", "history_detail": "Baskı ayrıntısı",
                "events": "Olay geçmişi", "maintenance": "Bakım", "updates": "Güncelleme", "system": "Sistem",
                "sound": "Sesli uyarı", "spool": "Kalan filament",
-               "objects": "Nesneler", "display": "Parlaklık ve uyku", "calibration": "Yazıcı kalibrasyonu", "wizard": ""}
+               "objects": "Nesneler", "display": "Parlaklık ve uyku", "calibration": "Yazıcı kalibrasyonu", "wizard": "",
+               "plotter": "Plotter modu", "plot_settings": "Plotter ayarları"}
 
 
 def _format_size(size_bytes):

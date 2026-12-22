@@ -85,6 +85,8 @@ class _AppSettingsMixin:
             cfg = touch_cal._read_json_dict(path)
             if os.path.abspath(path) == tmp_path and tmp_path != perm_path:
                 cfg.pop("extrusion_lock", None)
+                cfg.pop("plot_active", None)
+                cfg.pop("plot_pen_fitted", None)
             data.update(cfg)
         if data:
             if "display_brightness" in data:
@@ -126,6 +128,38 @@ class _AppSettingsMixin:
                 self.extrusion_lock = self._parse_cfg_bool(data["extrusion_lock"], False)
             if "ace_dryer_cooldown_s" in data:
                 self.ace_dryer_cooldown_s = self._parse_cooldown(data["ace_dryer_cooldown_s"])
+            if "plot_active" in data:
+                self.plot_active = self._parse_cfg_bool(data["plot_active"], False)
+            if "plot_offset_measured" in data:
+                self.plot_offset_measured = self._parse_cfg_bool(data["plot_offset_measured"], False)
+            if "plot_pen_fitted" in data:
+                self.plot_pen_fitted = self._parse_cfg_bool(data["plot_pen_fitted"], False)
+            for key, lo, hi in (
+                ("plot_offset_x", -90.0, 90.0),
+                ("plot_offset_y", -90.0, 90.0),
+                ("plot_lift", 0.5, 30.0),
+                ("plot_draw_speed", 5.0, 200.0),
+                ("plot_travel_speed", 10.0, 300.0),
+            ):
+                if key.startswith("plot_offset") and not self.plot_offset_measured:
+                    continue  # never measured nor typed in: keep the value of the pen holder model
+                if key in data:
+                    try:
+                        setattr(self, key, max(lo, min(hi, float(data[key]))))
+                    except (TypeError, ValueError):
+                        pass
+            if "plot_placement" in data:
+                self.plot_placement = "keep" if str(data["plot_placement"]) == "keep" else "center"
+            from . import plot_convert
+            mode = data.get("plot_area_mode")
+            try:
+                points = [(float(x), float(y)) for x, y in data.get("plot_area_points") or ()]
+            except (TypeError, ValueError):
+                points = []
+            if mode == "corner":
+                self.plot_area_mode, self.plot_area_points = "corner", []
+            elif mode == "points" and plot_convert.rect_from_points(points):
+                self.plot_area_mode, self.plot_area_points = "points", points
 
     @staticmethod
     def _parse_cfg_bool(raw, default=False):

@@ -264,6 +264,7 @@ check_uninstall_free_space_kb() {
         "$CONFIG_DIR/open_kobra_limits.cfg" \
         "$CONFIG_DIR/open_kobra_limits_zz_ekstruzyon_yasak.cfg" \
         "$CONFIG_DIR/leviq3_state.json" \
+        "$CONFIG_DIR/leviq3_plot_pen.json" \
         "$RINKHALS_HOME/open-kobra" \
         "$USER_APPS_DIR/ace-standalone/config.json" \
         "$USER_APPS_DIR/kobra-screen/config.json"; do
@@ -579,6 +580,7 @@ for BAK_ITEM in \
     "$CONFIG_DIR/open_kobra_limits.cfg" \
     "$CONFIG_DIR/open_kobra_limits_zz_ekstruzyon_yasak.cfg" \
     "$CONFIG_DIR/leviq3_state.json" \
+    "$CONFIG_DIR/leviq3_plot_pen.json" \
     "$VERSION_MARKER" \
     "$RINKHALS_HOME/open-kobra" \
     "$USER_APPS_DIR/ace-standalone.config" \
@@ -721,7 +723,7 @@ else
 fi
 
 # Always clean runtime state, persistent open-kobra dir, and version marker
-rm -f "$CONFIG_DIR/leviq3_state.json" "$CONFIG_DIR/leviq3_state.json.tmp" "$CONFIG_DIR/leviq3.cfg.new" "$CONFIG_DIR/open_kobra_homing.cfg.new" "$CONFIG_DIR/ace_K3.cfg.new" || abort_uninstall "leviq3/homing durum dosyaları silinemedi."
+rm -f "$CONFIG_DIR/leviq3_state.json" "$CONFIG_DIR/leviq3_state.json.tmp" "$CONFIG_DIR/leviq3_plot_pen.json" "$CONFIG_DIR/leviq3_plot_pen.json.tmp" "$CONFIG_DIR/leviq3.cfg.new" "$CONFIG_DIR/open_kobra_homing.cfg.new" "$CONFIG_DIR/ace_K3.cfg.new" || abort_uninstall "leviq3/homing durum dosyaları silinemedi."
 rm -rf "$RINKHALS_HOME/open-kobra" || abort_uninstall "open-kobra kalıcı dizini silinemedi."
 rm -f "$VERSION_MARKER" || abort_uninstall "Sürüm işaret dosyası silinemedi."
 

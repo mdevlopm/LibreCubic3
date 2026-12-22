@@ -17,6 +17,7 @@ from .app_models import (
     Keyboard, Keypad, MAX_CACHED_META, MAX_CACHED_THUMBNAILS, META_RETRY_SEC, PNG_SIGNATURE,
     POLL_OBJECTS, State, THUMBNAIL_SIZE, TouchCalibration, disable_rinkhals_app,
 )
+from .app_plotter import _AppPlotterMixin
 from .app_polling import _AppPollingMixin
 from .app_settings import _AppSettingsMixin
 from .app_spools import _AppSpoolsMixin
@@ -33,7 +34,7 @@ GOTO_FILE = os.environ.get("KOBRA_GOTO_FILE", "/tmp/kobra-screen.goto")  # debug
 
 
 class App(_AppSettingsMixin, _AppSpoolsMixin, _AppPollingMixin, _AppAceMixin,
-          _AppSystemMixin, _AppGcodeMixin, _AppTouchCalMixin, _AppCalibrationMixin):
+          _AppSystemMixin, _AppGcodeMixin, _AppTouchCalMixin, _AppCalibrationMixin, _AppPlotterMixin):
     # label, key, icon
     TABS = (("Ana", "home", "home"), ("Kontrol", "control", "tune"), ("Filament", "filament", "spool"),
             ("Ayarlar", "settings", "settings"))
@@ -223,6 +224,7 @@ class App(_AppSettingsMixin, _AppSpoolsMixin, _AppPollingMixin, _AppAceMixin,
         self.open_kobra_version, self.open_kobra_version_path = tracker.read_open_kobra_version(self.rinkhals_home)
         self.ace_driver_version = self.get_ace_driver_version(self.rinkhals_home)
         self.app_version = tracker.read_app_version(self.app_root)
+        self._init_plotter_state()
         self._load_persistent_settings()
         if self._display_backend is not None and hasattr(self._display_backend, "set_brightness"):
             self._display_backend.set_brightness(self.display_brightness)
@@ -417,7 +419,7 @@ class App(_AppSettingsMixin, _AppSpoolsMixin, _AppPollingMixin, _AppAceMixin,
     @property
     def idle(self):
         # a wizard step that is still running G-code (leveling, PID, ...) keeps the printer busy
-        return (self.ready and not self.printing and not self.cal.busy
+        return (self.ready and not self.printing and not self.cal.busy and not self.plot_homing
                 and not (self.wizard is not None and self.wizard.running))
 
     def when(self, condition, action):
@@ -568,6 +570,9 @@ class App(_AppSettingsMixin, _AppSpoolsMixin, _AppPollingMixin, _AppAceMixin,
             self.dirty = True
 
     def start_wizard(self, key):
+        if self.plot_active or self.plot_pen_fitted:
+            self.notify(self.tr("Plotter modu açık"))
+            return False
         if self.heating_lock and self.wizard_heats(key):
             self.notify(self.tr("Isıtma kilidi açık"))
             return False
@@ -615,6 +620,8 @@ class App(_AppSettingsMixin, _AppSpoolsMixin, _AppPollingMixin, _AppAceMixin,
                 return None, self.tr(self.wizard.wizard.name)
             if page == "calibration" and self.cal.busy:
                 return None, self.tr(screens.PAGE_TITLES[page])  # no way out while the macro runs (E-stop stays)
+            if page == "plotter" and self.plot_homing:
+                return None, self.tr(screens.PAGE_TITLES[page])
             if page == "files" and getattr(self, "file_source", "printer") == "usb":
                 return self.back, self.tr("USB dosyaları")
             return self.back, self.tr(screens.PAGE_TITLES[page])
@@ -623,7 +630,7 @@ class App(_AppSettingsMixin, _AppSpoolsMixin, _AppPollingMixin, _AppAceMixin,
 
     def estop_armed(self):
         """The header emergency-stop turns red only while something is printing, heating (nozzle, bed, ACE dryer) or being calibrated."""
-        if self.printing or self.cal.busy or (self.wizard is not None and self.wizard.running):
+        if self.printing or self.cal.busy or self.plot_homing or (self.wizard is not None and self.wizard.running):
             return True
         if self.get("extruder", "target") or self.get("heater_bed", "target"):
             return True
@@ -672,7 +679,7 @@ class App(_AppSettingsMixin, _AppSpoolsMixin, _AppPollingMixin, _AppAceMixin,
                                  Button("", self.request_emergency_stop, "estop", icon="stop",
                                         ring=self.estop_armed())))
             placed.append(Placed(0, TITLE_H - 1, WIDTH, 1, Rule("divider")))
-            show_tabs = not self.modal and not self.wizard and not self.touch_cal and not self.cal_focus()
+            show_tabs = not self.modal and not self.wizard and not self.touch_cal and not self.cal_focus() and not self.plot_focus()
             bottom = HEIGHT - TABS_H if show_tabs else HEIGHT
             self.content_bottom = place(self.body(), MARGIN, TITLE_H + GAP, WIDTH - 2 * MARGIN, placed) - GAP
             self.content_limit = bottom - GAP

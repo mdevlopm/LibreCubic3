@@ -13,6 +13,7 @@ import random
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 import leviq3
 
@@ -223,8 +224,12 @@ class GCmd:
         self.params = params
         self.responses = []
 
-    def get_int(self, name, default=None):
-        return int(self.params.get(name, default))
+    def get_int(self, name, default=None, minval=None, maxval=None):
+        value = int(self.params.get(name, default))
+        if ((minval is not None and value < minval)
+                or (maxval is not None and value > maxval)):
+            raise CommandError("%s out of range" % name)
+        return value
 
     def get_float(self, name, default=None):
         value = self.params.get(name, default)
@@ -240,9 +245,23 @@ class GCode:
         self.commands = {}
         self.log = []
         self.info = []
+        self.base_gcode_handlers = {}
+        self.gcode_help = {}
 
-    def register_command(self, name, func, desc=None):
+    @property
+    def ready_gcode_handlers(self):
+        return self.commands
+
+    def register_command(self, name, func, when_not_ready=False, desc=None):
+        # like gcode.GCodeDispatch: None removes and returns the handler
+        if func is None:
+            self.base_gcode_handlers.pop(name, None)
+            return self.commands.pop(name, None)
         self.commands[name] = func
+        if when_not_ready:
+            self.base_gcode_handlers[name] = func
+        if desc is not None:
+            self.gcode_help[name] = desc
 
     def respond_info(self, msg, log=True):
         self.info.append(msg)
@@ -1132,6 +1151,7 @@ class LeviQ3Tests(unittest.TestCase):
 
 class RealKlipperRegistrationTests(unittest.TestCase):
     EXPECTED_COMMANDS = (
+        'LEVIQ_PLOT_PEN',
         'LEVIQ',
         'LEVIQ_SET_ZERO',
         'LEVIQ_PREHEATING',
@@ -1162,6 +1182,59 @@ class RealKlipperRegistrationTests(unittest.TestCase):
             sys.modules.update(saved_modules)
 
         self.addCleanup(_cleanup)
+
+    def test_guarded_commands_keep_params_help_and_when_not_ready(self):
+        repo_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        self._use_klippy_dir(os.path.join(repo_dir, 'refs', 'klipper', 'klippy'))
+        import gcode
+
+        handlers = {}
+        class StubPrinter:
+            command_error = gcode.CommandError
+            def get_start_args(self):
+                return {}
+            def get_reactor(self):
+                return Reactor()
+            def register_event_handler(self, event, callback):
+                handlers.setdefault(event, []).append(callback)
+            def send_event(self, event, *params):
+                return [cb(*params) for cb in handlers.get(event, [])]
+
+        dispatch = gcode.GCodeDispatch(StubPrinter())
+        seen = []
+        dispatch.register_command(
+            'PROBE_ACCURACY', lambda g: seen.append(g.get_int('SAMPLES')),
+            desc='probe help')
+        dispatch.register_command(
+            'M104', lambda g: seen.append(g.get_float('S', 0.)), True)
+        for callback in handlers['klippy:ready']:
+            callback()
+
+        leviq = leviq3.LeviQ3.__new__(leviq3.LeviQ3)
+        leviq.printer, leviq.gcode = StubPrinter(), dispatch
+        leviq.reactor, leviq.guarded_commands = Reactor(), set()
+        plot = _FakePlotMacro(active=0, pen_fitted=0)
+        leviq.printer.lookup_object = lambda name, default=None: plot
+        leviq._guard_plot_commands()
+        once = dict(dispatch.ready_gcode_handlers)
+        leviq._guard_plot_commands()
+        self.assertEqual(once, dispatch.ready_gcode_handlers)
+
+        self.assertEqual(dispatch.get_command_help()['PROBE_ACCURACY'], 'probe help')
+        self.assertEqual(dispatch.get_status(0.)['commands']['PROBE_ACCURACY'],
+                         {'help': 'probe help'})
+        self.assertIn('M104', dispatch.base_gcode_handlers)
+        self.assertNotIn('PROBE_ACCURACY', dispatch.base_gcode_handlers)
+        self.assertNotIn('SHAPER_CALIBRATE', dispatch.ready_gcode_handlers)
+        dispatch.run_script_from_command('PROBE_ACCURACY SAMPLES=3\nM104 S200')
+        self.assertEqual(seen, [3, 200.])
+
+        plot.variables = {'active': 1, 'pen_fitted': 1}
+        for line in ('PROBE_ACCURACY SAMPLES=3', 'M104 S200'):
+            with self.assertRaises(gcode.CommandError):
+                dispatch.run_script_from_command(line)
+        dispatch.run_script_from_command('M104 S0')
+        self.assertEqual(seen, [3, 200., 0.])
 
     def test_loads_cfg_with_real_klipper_configfile_and_gcode(self):
         repo_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -2062,6 +2135,135 @@ class ShaperCalcPriorityTests(unittest.TestCase):
         patched = mod.ShaperCalibrate.background_process_exec
         leviq3.lower_shaper_calc_priority(mod)
         self.assertIs(mod.ShaperCalibrate.background_process_exec, patched)
+
+
+class _FakePlotMacro:
+    def __init__(self, active=0, pen_fitted=0):
+        self.variables = {'active': active, 'pen_fitted': pen_fitted}
+
+    def get_status(self, eventtime):
+        return dict(self.variables)
+
+
+class PlotterGuardTests(unittest.TestCase):
+    """Moving/heating LEVIQ* commands refuse before touching heaters or axes when plotter/pen is active."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.state_file = os.path.join(self.tmp.name, 'leviq3_state.json')
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_moving_commands_refused_when_plot_active_or_pen_fitted(self):
+        for active, pen in ((1, 0), (0, 1), (1, 1)):
+            plot = _FakePlotMacro(active=active, pen_fitted=pen)
+            printer = Printer(self.state_file, objects={'gcode_macro _OK_PLOT': plot})
+            gcode = printer.lookup_object('gcode')
+            for cmd in ('LEVIQ', 'LEVIQ_PREHEATING', 'LEVIQ_WIPING', 'LEVIQ_PROBE', 'LEVIQ_AUTO_ZOFFSET'):
+                gcode.log.clear()
+                with self.assertRaises(CommandError, msg=(active, pen, cmd)):
+                    gcode.run(cmd)
+                self.assertEqual(gcode.log, [], (active, pen, cmd))
+                self.assertEqual(printer.leviq.get_status(0)['phase'], '')
+
+    def test_non_moving_settings_and_temp_offset_allowed_when_plot_active(self):
+        plot = _FakePlotMacro(active=1, pen_fitted=1)
+        printer = Printer(self.state_file, objects={'gcode_macro _OK_PLOT': plot})
+        gcode = printer.lookup_object('gcode')
+        gcode.run('LEVIQ_AUTO_ZOFFSET_ON_OFF ON_OFF=1')
+        self.assertEqual(printer.leviq.auto_zoffset_on_off, 1)
+        gcode.run('LEVIQ_TEMP_OFFSET TEMP=200')
+        gcode.run('LEVIQ_SET_ZERO')
+
+    def test_normal_behavior_when_plot_inactive_or_absent(self):
+        for objs in (None, {'gcode_macro _OK_PLOT': _FakePlotMacro(active=0, pen_fitted=0)}):
+            printer = Printer(self.state_file, auto_zoffset_on_off=0, objects=objs)
+            gcode = printer.lookup_object('gcode')
+            gcode.run('LEVIQ_AUTO_ZOFFSET')
+            self.assertIn('G28 Z', gcode.log)
+
+    # --- pen flag kept across restarts ---
+    def plot_printer(self, pen=0, active=0, **config):
+        plot = _FakePlotMacro(active=active, pen_fitted=pen)
+        printer = Printer(self.state_file, objects={'gcode_macro _OK_PLOT': plot}, **config)
+        return printer, plot
+
+    @property
+    def pen_file(self):
+        return os.path.join(self.tmp.name, 'leviq3_plot_pen.json')
+
+    def test_pen_file_exists_exactly_while_fitted_and_survives_restart(self):
+        printer, _ = self.plot_printer()
+        printer.run('LEVIQ_PLOT_PEN STATE=1')
+        self.assertTrue(os.path.exists(self.pen_file))
+        self.assertFalse(os.path.exists(self.state_file))
+        printer, plot = self.plot_printer()
+        self.assertEqual((plot.variables['pen_fitted'], plot.variables['zero_valid']), (1, 0))
+        printer.run('LEVIQ_PLOT_PEN STATE=0')
+        self.assertFalse(os.path.exists(self.pen_file))
+        printer.run('LEVIQ_PLOT_PEN STATE=0')
+        _, plot = self.plot_printer()
+        self.assertEqual(plot.variables['pen_fitted'], 0)
+
+    def test_pen_file_is_fsynced_on_write_and_delete(self):
+        printer, _ = self.plot_printer()
+        calls = []
+        def record(name, func):
+            def run(*args):
+                calls.append(name)
+                return func(*args)
+            return mock.patch.object(leviq3.os, name, run)
+        with record('fsync', os.fsync), record('rename', os.rename), \
+                record('remove', os.remove):
+            printer.run('LEVIQ_PLOT_PEN STATE=1')
+            printer.run('LEVIQ_PLOT_PEN STATE=0')
+        self.assertEqual(calls, ['fsync', 'rename', 'fsync', 'remove', 'fsync'])
+
+    def test_any_pen_file_content_means_fitted(self):
+        for text in ('', '{"plot_pen": 0}', '{"plot_', '[1]'):
+            with open(self.pen_file, 'w') as f:
+                f.write(text)
+            _, plot = self.plot_printer()
+            self.assertEqual(plot.variables['pen_fitted'], 1, text)
+
+    def test_broken_state_file_is_ignored_and_does_not_mean_a_pen(self):
+        with open(self.state_file, 'w') as f:
+            f.write('{"z_offset": ')
+        printer, plot = self.plot_printer()
+        self.assertEqual(plot.variables['pen_fitted'], 0)
+        self.assertAlmostEqual(printer.z_offset(), -0.1)
+        printer.run('LEVIQ_AUTO_ZOFFSET_ON_OFF ON_OFF=1')
+        with open(self.state_file) as f:
+            self.assertNotIn('plot_pen', json.load(f))
+
+    def test_unwritable_pen_file_raises_and_stays_fitted(self):
+        os.mkdir(self.pen_file + '.tmp')
+        printer, plot = self.plot_printer()
+        with self.assertRaisesRegex(CommandError, 'could not be written'):
+            printer.run('LEVIQ_PLOT_PEN STATE=1')
+        self.assertEqual(plot.variables['pen_fitted'], 1)
+
+    def test_undeletable_pen_file_raises_and_stays_fitted(self):
+        os.makedirs(os.path.join(self.pen_file, 'x'))
+        printer, plot = self.plot_printer()
+        plot.variables = dict(plot.variables, pen_fitted=0)    # the macro clears it first
+        with self.assertRaisesRegex(CommandError, 'could not be deleted'):
+            printer.run('LEVIQ_PLOT_PEN STATE=0')
+        self.assertEqual(plot.variables['pen_fitted'], 1)
+
+    def test_motors_off_forgets_the_plotter_mark(self):
+        printer, plot = self.plot_printer()
+        plot.variables['mark_valid'] = 1
+        printer.handlers['stepper_enable:motor_off']()
+        self.assertEqual(plot.variables['mark_valid'], 0)
+
+    def test_without_plot_macros_nothing_is_wrapped(self):
+        with open(self.pen_file, 'w') as f:
+            f.write('{}')
+        printer = Printer(self.state_file)
+        self.assertEqual(printer.leviq.guarded_commands, set())
+        self.assertTrue(os.path.exists(self.pen_file))
 
 
 if __name__ == '__main__':

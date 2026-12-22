@@ -13,6 +13,7 @@ from .screens_ace_detail import (  # noqa: F401
     _ace_features_view, _ace_ops_view, _ace_status_view, ace_page, slot, slot_detail,
 )
 from .screens_calibration import calibration_page  # noqa: F401
+from .screens_plotter import plot_run_view, plot_settings_page, plotter_page  # noqa: F401
 from .screens_common import (  # noqa: F401
     ACE_FEED_STEPS, BRIGHTNESS_STEPS, DRY_PRESETS, DRYER_REMAIN_TIME_SCALE_SEC, EVENTS_PER_PAGE,
     EXTRUDE_STEPS, FILES_PER_PAGE, HISTORY_PER_PAGE, JOG_STEPS, OBJECTS_PER_PAGE, PAGE_TITLES, PRESETS,
@@ -55,4 +56,5 @@ PAGES = {"grp_printer": printer_group, "grp_calibration": calibration_group, "gr
          "language": language_page, "theme": theme_page, "history": history_page, "history_detail": history_detail_page,
          "events": events_page, "maintenance": maintenance_page, "updates": updates_page, "system": system_page,
          "sound": sound_page, "spool": spool_page,
-         "objects": objects_page, "display": display_page, "calibration": calibration_page, "wizard": wizard}
+         "objects": objects_page, "display": display_page, "calibration": calibration_page, "wizard": wizard,
+         "plotter": plotter_page, "plot_settings": plot_settings_page}

@@ -48,6 +48,8 @@ class _AppCalibrationMixin:
             return self.tr("Baskı sürerken başlatılamaz")
         if self.cal.busy or (self.wizard is not None and self.wizard.running):
             return self.tr("Yazıcı meşgul")
+        if self.plot_active or self.plot_pen_fitted:
+            return self.tr("Plotter modu açık")
         if self.heating_lock:
             return self.tr("Isıtma kilidi açık")
         keys = calibration.ordered(self.cal.selected if keys is None else keys)
