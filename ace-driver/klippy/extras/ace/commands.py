@@ -1552,25 +1552,40 @@ def cmd_ACE_CHANGE_TOOL(manager, gcmd, tool_index):
 
         return
 
-    printer = get_printer()
-
-    try:
-        toolhead = printer.lookup_object('toolhead')
-        reactor = printer.get_reactor()
-        kin_status = toolhead.get_kinematics().get_status(reactor.monotonic())
-        homed_axes = kin_status.get('homed_axes', '')
-
-        if 'xyz' not in homed_axes:
-            gcode = printer.lookup_object("gcode")
-            gcode.respond_info("ACE: Printer not homed, homing now...")
-            gcode.run_script_from_command("G28")
-
-    except Exception as e:
-        gcode = printer.lookup_object("gcode")
-        gcode.respond_info(f"ACE: Warning - could not verify homing: {e}")
-
+    invalid_tool = False
     try:
         current_tool = manager.state.get("ace_current_index", -1)
+        tool_count = len(manager.instances) * SLOTS_PER_ACE
+        if tool_index < -1 or tool_index >= tool_count:
+            invalid_tool = True
+            manager._pre_toolchange_done = False
+            manager._toolchange_load_started = False
+            max_tool = tool_count - 1
+            avail = f"T0-T{max_tool}" if tool_count > 0 else "none"
+            if requested_tool != tool_index:
+                raise ValueError(
+                    f"Mapped tool T{tool_index} (from T{requested_tool}) is not managed by any ACE "
+                    f"(available ACE tools: {avail})"
+                )
+            raise ValueError(
+                f"Tool T{tool_index} is not mapped and not managed by any ACE "
+                f"(available ACE tools: {avail}; map it with ACE_SET_TOOL_MAP)"
+            )
+
+        try:
+            toolhead = printer.lookup_object('toolhead')
+            reactor = printer.get_reactor()
+            kin_status = toolhead.get_kinematics().get_status(reactor.monotonic())
+            homed_axes = kin_status.get('homed_axes', '')
+
+            if 'xyz' not in homed_axes:
+                gcode = printer.lookup_object("gcode")
+                gcode.respond_info("ACE: Printer not homed, homing now...")
+                gcode.run_script_from_command("G28")
+
+        except Exception as e:
+            gcode = printer.lookup_object("gcode")
+            gcode.respond_info(f"ACE: Warning - could not verify homing: {e}")
 
         status = manager.perform_tool_change(current_tool, tool_index)
         printer.lookup_object("gcode").respond_info(f"ACE: perform_tool_change result status: {status}")
@@ -1592,11 +1607,13 @@ def cmd_ACE_CHANGE_TOOL(manager, gcmd, tool_index):
 
         print_stats = printer.lookup_object('print_stats', None)
         is_printing = False
+        was_paused = False
 
         if print_stats:
             reactor = printer.get_reactor()
             stats = print_stats.get_status(reactor.monotonic())
             is_printing = stats.get('state') in ['printing', 'paused']
+            was_paused = stats.get('state') == 'paused'
 
         # Check if this is a startup toolchange (G9111) vs regular print toolchange.
         # During startup we must NOT pin the requested tool on failure just because
@@ -1606,20 +1623,58 @@ def cmd_ACE_CHANGE_TOOL(manager, gcmd, tool_index):
         if ace_state and hasattr(ace_state, 'variables'):
             is_startup = ace_state.variables.get('startup_toolchange', 0) == 1
 
-        # Keep existing print/pause recovery behavior (set requested tool),
-        # but use smarter fallback while idle/startup.
+        # Keep existing print/pause recovery behavior (set requested tool when
+        # target load actually started), and never mark an unloaded target tool
+        # as active if the failure happened before loading began (e.g. failed
+        # unknown-filament unload).
         fallback_tool = current_tool if 'current_tool' in locals() else manager.state.get("ace_current_index", -1)
         filament_pos = None
         try:
             filament_pos = manager.state.get("ace_filament_pos")
         except Exception:
             filament_pos = None
+        load_started = getattr(manager, "_toolchange_load_started", None)
+        unknown_unverified = getattr(manager, "_toolchange_unknown_unverified", False) is True
+        valid_target = 0 <= tool_index < len(manager.instances) * SLOTS_PER_ACE
+        # _ACE_STATE.active is the tool RESUME (re)activates; ace_current_index
+        # is the tool physically in the path. They differ only when nothing is
+        # loaded but the requested tool must still be loaded on RESUME.
+        resume_tool = None
 
-        if is_printing and not is_startup:
+        if invalid_tool and not is_printing and not is_startup:
+            # Unknown tool typed while idle: nothing moved, the state is
+            # untouched and the heaters stay as they are.
+            emit_error(gcode, f"ACE: T{tool_index}: {e}")
+            raise gcmd.error(str(e))
+
+        if invalid_tool:
+            # Rejected before any motion: the tool in the path is unchanged.
+            active_tool = fallback_tool
+        elif is_printing and not is_startup:
             if filament_pos == FILAMENT_STATE_BOWDEN:
-                # previous tool is fully unloaded; what is (partly) in the path
-                # now belongs to the requested tool -> keep the print/pause
-                # recovery behaviour (RESUME / "Retry T<n>" continue with it)
+                if load_started is False and (unknown_unverified or not (
+                        valid_target and manager.is_filament_path_free_instant())):
+                    # Target tool load never started and something unknown is
+                    # (or may still be) in the path, e.g. unknown filament
+                    # pulled only out of the nozzle on a printer without a path
+                    # sensor: nothing is loaded and nothing may be pushed on top.
+                    active_tool = -1
+                elif load_started is False:
+                    # Previous tool fully unloaded, path empty, target load not
+                    # started (e.g. empty spool): nothing is in the path, but
+                    # RESUME must load the target (it skips the reload when
+                    # active is -1 and would print without filament).
+                    active_tool = -1
+                    resume_tool = tool_index
+                else:
+                    # Target tool load started (or perform_tool_change did not
+                    # report otherwise): what is (partly) in the path now
+                    # belongs to the requested tool -> keep the print/pause
+                    # recovery behaviour (RESUME / "Retry T<n>" continue with it).
+                    active_tool = tool_index
+            elif load_started is True:
+                # The target load had started (the previous unload completed
+                # before it): what sits at toolhead/nozzle now is the target.
                 active_tool = tool_index
             else:
                 # The unload of the previous tool did not complete (position is
@@ -1630,16 +1685,21 @@ def cmd_ACE_CHANGE_TOOL(manager, gcmd, tool_index):
         else:
             # Idle/startup failure. Decide which tool is physically in the path.
             if filament_pos == FILAMENT_STATE_BOWDEN:
-                # The unload of the previous tool completed (filament_pos only
-                # becomes "bowden" after a successful retract). If the sensors
-                # still report filament, the tool we just tried to LOAD is stuck
-                # in the path, so it must become the current tool — otherwise the
-                # next toolchange loses track of it and cycles blindly through
-                # parked slots (which can pull an innocent slot out of the ACE).
+                # Only blame tool_index if sensors report filament AND target
+                # tool feeding actually started. If the failure occurred before
+                # loading started (e.g. unknown-filament unload failed), leave
+                # active_tool = -1 so the next toolchange uses the unknown-
+                # filament path instead of treating the unloaded target as loaded.
                 if manager.is_filament_path_free_instant():
                     active_tool = -1
-                else:
+                elif load_started is True:
                     active_tool = tool_index
+                else:
+                    active_tool = -1
+            elif load_started is True:
+                # The target load had started: the filament past the bowden is
+                # the target tool, not the previous one.
+                active_tool = tool_index
             else:
                 # The unload did not complete (filament_pos still "nozzle"/
                 # "splitter") — the previous tool is still in the path.
@@ -1651,17 +1711,27 @@ def cmd_ACE_CHANGE_TOOL(manager, gcmd, tool_index):
         )
 
         gcode.run_script_from_command(
-            f"SET_GCODE_VARIABLE MACRO=_ACE_STATE VARIABLE=active VALUE={active_tool}"
+            "SET_GCODE_VARIABLE MACRO=_ACE_STATE VARIABLE=active VALUE="
+            f"{active_tool if resume_tool is None else resume_tool}"
         )
 
         emit_error(gcode, f"ACE: Tool change to T{tool_index} FAILED: {e}")
-        if is_printing:
-            gcode.respond_info(
-                f"ACE: State updated - current tool marked as T{tool_index} (failed load, print recovery)"
-            )
+        if is_printing and not is_startup:
+            if resume_tool is not None:
+                gcode.respond_info(
+                    f"ACE: State updated - nothing loaded, RESUME will load T{resume_tool} (print recovery)"
+                )
+            elif active_tool == -1:
+                gcode.respond_info(
+                    "ACE: State updated - no active tool (failed before load, print recovery)"
+                )
+            else:
+                gcode.respond_info(
+                    f"ACE: State updated - current tool marked as T{active_tool} (failed load, print recovery)"
+                )
         else:
             if active_tool == -1 and filament_pos == FILAMENT_STATE_BOWDEN:
-                gcode.respond_info("ACE: State updated - no active tool (idle/startup failure after unload)")
+                gcode.respond_info("ACE: State updated - no active tool (idle/startup failure)")
             else:
                 gcode.respond_info(
                     f"ACE: State preserved - current tool remains T{active_tool} (idle/startup failure)"
@@ -1697,8 +1767,14 @@ def cmd_ACE_CHANGE_TOOL(manager, gcmd, tool_index):
                     f'RESPOND TYPE=command MSG="action:prompt_text {prompt_text}"'
                 )
 
+                if raw:
+                    # RAW=1 (RESUME, runout recovery) named a physical ACE tool:
+                    # a bare T<n> would go through the file tool map again.
+                    retry_btn = f"Retry T{tool_index}|ACE_CHANGE_TOOL TOOL={tool_index} RAW=1"
+                else:
+                    retry_btn = f"Retry T{requested_tool}|T{requested_tool}"
                 gcode.run_script_from_command(
-                    f'RESPOND TYPE=command MSG="action:prompt_button Retry T{requested_tool}|T{requested_tool}|primary"'
+                    f'RESPOND TYPE=command MSG="action:prompt_button {retry_btn}|primary"'
                 )
 
                 if getattr(manager, "toolhead_extrusion_allowed", False):
@@ -1726,6 +1802,28 @@ def cmd_ACE_CHANGE_TOOL(manager, gcmd, tool_index):
 
             except Exception as dialog_error:
                 gcode.respond_info(f"Failed to show error dialog: {dialog_error}")
+
+            if was_paused:
+                # Called while already paused (RESUME's reload, a Retry button):
+                # PAUSE above was a no-op. RESUME already dropped the pause
+                # protections before reloading: restore the 12 h idle timeout
+                # and the nozzle standby timer, as PAUSE set them.
+                try:
+                    gcode.run_script_from_command("SET_IDLE_TIMEOUT TIMEOUT=43200")
+                    pause_macro = printer.lookup_object("gcode_macro PAUSE", None)
+                    nozzle_timeout = int(float(
+                        getattr(pause_macro, "variables", {}).get("nozzle_timeout_seconds", 0) or 0))
+                    if nozzle_timeout > 0:
+                        # raises (caught below) when the printer has no such delayed_gcode
+                        gcode.run_script_from_command(
+                            f"UPDATE_DELAYED_GCODE ID=PAUSE_NOZZLE_TIMEOUT DURATION={nozzle_timeout}")
+                except Exception as keep_err:
+                    logging.warning("ACE: could not restore the pause timeouts: %s", keep_err)
+                # Fail the command so RESUME stops here instead of running
+                # BASE_RESUME without filament.
+                err = gcmd.error(f"Tool change to T{tool_index} failed while paused: {str(e)}")
+                err.ace_resume_abort = True
+                raise err
         else:
             gcode.run_script_from_command("M104 S0")
             gcode.run_script_from_command("M140 S0")
@@ -1733,6 +1831,12 @@ def cmd_ACE_CHANGE_TOOL(manager, gcmd, tool_index):
             if is_startup:
                 gcode.run_script_from_command(
                     "SET_GCODE_VARIABLE MACRO=_ACE_STATE VARIABLE=startup_toolchange VALUE=0")
+                # The print start is stopped: its tool map must not wait 5 min
+                # for the next (different) print to inherit it.
+                try:
+                    manager.clear_tool_map()
+                except Exception as clear_err:
+                    logging.warning("ACE: could not clear the tool map after a failed start: %s", clear_err)
             emit_error(gcode, "ACE: Initial toolchange failed, cancel print and switching heaters off")
 
             err = gcmd.error(f"Tool change to T{tool_index} failed during startup: {str(e)}")
@@ -2174,7 +2278,7 @@ def cmd_ACE_CHANGE_TOOL_WRAPPER(gcmd):
         manager = ace_get_manager(0)
         cmd_ACE_CHANGE_TOOL(manager, gcmd, tool_index)
     except Exception as e:
-        if getattr(e, "ace_startup_abort", False):
+        if getattr(e, "ace_startup_abort", False) or getattr(e, "ace_resume_abort", False):
             raise
         emit_error(gcmd, f"ACE_CHANGE_TOOL error: {e}")
 

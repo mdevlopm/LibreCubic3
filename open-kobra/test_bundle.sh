@@ -59,7 +59,8 @@ timeout touch tr true truncate umount uname uniq unlink usleep wc which xargs ye
 STOCK_BIN="$WORK/stockbin"
 mkdir -p "$STOCK_BIN"
 for T in $STOCK_TOOLS; do
-    P=$(command -v "$T" 2>/dev/null) || continue
+    # only /usr is visible in the sandbox: skip wrappers elsewhere on the host's PATH
+    P=$(PATH=/usr/bin:/usr/sbin:/bin:/sbin; command -v "$T" 2>/dev/null) || continue
     case "$P" in /*) ln -s "$P" "$STOCK_BIN/$T" ;; esac
 done
 if [ ! -e "$STOCK_BIN/usleep" ]; then

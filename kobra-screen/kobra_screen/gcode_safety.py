@@ -273,9 +273,54 @@ class _AppGcodeMixin:
             if missing:
                 raise MoonrakerError(self._tool_missing_text(missing[0]))
         self._send_print_options(bed_mesh, home_z)
-        self._send_startup_tool(path)
-        self._send_tool_map(path, plan)
-        self.client.print_start(path)
+        map_sent = False
+        try:
+            self._send_startup_tool(path)
+            map_sent = bool(self._send_tool_map(path, plan))
+            self.client.print_start(path)
+        except Exception:
+            # A request error does not prove the print did not start (a timeout
+            # can come after Moonraker queued it): leave a running print alone.
+            if not self._print_running():
+                self._reset_g9111_options()
+                if map_sent:
+                    self._clear_tool_map()
+            raise
+
+    def _print_running(self):
+        """True when Klipper reports a print in progress, or when that cannot be read (then nothing is cleaned)."""
+        try:
+            status = self.client.query({"print_stats": ["state"]}).get("print_stats") or {}
+        except Exception as exc:  # noqa: BLE001 - never mask the original start error
+            logging.warning("print start cleanup skipped: print state query failed: %s", exc)
+            return True
+        return status.get("state") in ("printing", "paused")
+
+    def _clear_tool_map(self):
+        """Best-effort: drop a tool map sent for a print that never started, so another print cannot inherit it."""
+        try:
+            self.client.gcode("ACE_SET_TOOL_MAP CLEAR=1", timeout=10)
+        except Exception as exc:  # noqa: BLE001 - never mask the original start error
+            logging.warning("tool map: could not clear after a failed start: %s", exc)
+
+    def _reset_g9111_options(self):
+        """Best-effort reset of G9111 one-shot variables after a failed print start."""
+        try:
+            status = self.client.query({"gcode_macro G9111": None}).get("gcode_macro G9111") or {}
+        except Exception as exc:  # noqa: BLE001 - never mask the original start error
+            logging.warning("print options reset: query failed: %s", exc)
+            return
+        defaults = (("bed_mesh", 1), ("home_z", 1), ("initial_tool", -1))
+        lines = [
+            "SET_GCODE_VARIABLE MACRO=G9111 VARIABLE=%s VALUE=%d" % (name, value)
+            for name, value in defaults if name in status
+        ]
+        if not lines:
+            return
+        try:
+            self.client.gcode("\n".join(lines), timeout=10)
+        except Exception as exc:  # noqa: BLE001 - never mask the original start error
+            logging.warning("print options reset: could not reset %s: %s", lines, exc)
 
     def _send_startup_tool(self, path):
         """Tell G9111 which tool the file selects first, reading only a bounded file prefix."""
@@ -324,6 +369,7 @@ class _AppGcodeMixin:
             self.client.gcode(tool_map.map_command(plan), timeout=10)
         except MoonrakerError as exc:
             raise MoonrakerError(self.tr("ACE yuva eşleştirmesi gönderilemedi: %s") % exc)
+        return True
 
     def _send_print_options(self, bed_mesh, home_z):
         """Set the G9111 start options; skipped when the macro lacks them, never blocks the print."""

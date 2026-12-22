@@ -3871,11 +3871,16 @@ def make_printer(fan_speed=0.8, is_paused=0, curz=30.0, curx=120.0, cury=120.0, 
                  pre_pause_fan_pwm=204, pre_toolchange_fan=180, active_tool=0, orig_target=220,
                  initial_tool=-1, current_index=-1, external_spool_mode=False,
                  homed_axes="xyz", origin_z=0.0, has_leviq3=True, bed_mesh=1, home_z=1,
-                 prime_length=25, saved_fan=-1, pause_x=-1000, pause_y=-1000,
-                 detected_tool=-1, nozzle_filament=None, print_state="standby", has_resonance=True,
-                 save_pending=False, pressure_advance=0.02, pending_items=None):
+                 prime_length=80, saved_fan=-1, pause_x=-1000, pause_y=-1000,
+                 detected_tool=-1, nozzle_filament=None, nozzle_sensor_enabled=False,
+                 print_state="standby", has_resonance=True,
+                 save_pending=False, pressure_advance=0.02, pending_items=None,
+                 min_extrude_temp=170, mesh_profile_name="", mesh_profiles=None,
+                 mesh_min=(15.0, 15.0), mesh_max=(240.0, 235.0), exclude_objects=None,
+                 ace_pin_value=1, startup_min_purge=0):
     settings = _Obj({
-        "extruder": _Obj({"min_extrude_temp": 170}),
+        "extruder": _Obj({"min_extrude_temp": min_extrude_temp}),
+        "bed_mesh": _Obj({"mesh_min": mesh_min, "mesh_max": mesh_max}),
         "pause_resume": _Obj({"recover_velocity": 50.0}),
         "idle_timeout": _Obj({"timeout": 600}),
         "tmc2209 stepper_x": _Obj({"run_current": 1.5, "hold_current": 1.1}),
@@ -3901,9 +3906,12 @@ def make_printer(fan_speed=0.8, is_paused=0, curz=30.0, curx=120.0, cury=120.0, 
             "extruder": "extruder",
             "position": _Obj({"x": curx, "y": cury, "z": curz, "e": 0.0}),
             "axis_maximum": _Obj({"x": 278.5, "y": 260.0, "z": 250.0}),
-            "max_accel": 20000.0, "square_corner_velocity": 20.0,
+            "max_velocity": 600.0, "minimum_cruise_ratio": 0.5, "max_accel": 20000.0, "square_corner_velocity": 20.0,
         }),
-        "bed_mesh": _Obj({"profile_name": "", "profiles": {"default": {}}}),
+        "bed_mesh": _Obj({
+            "profile_name": mesh_profile_name,
+            "profiles": {"default": {}} if mesh_profiles is None else mesh_profiles,
+        }),
         "configfile": _Obj({"settings": settings, "save_config_pending": save_pending,
                                 "save_config_pending_items": pending_items or {}}),
         "gcode_macro VEL_PUSH": _Obj({}),
@@ -3918,6 +3926,9 @@ def make_printer(fan_speed=0.8, is_paused=0, curz=30.0, curx=120.0, cury=120.0, 
         }),
         "gcode_macro FLUSH_POOP": _Obj({"cool_ms": 3000, "throw_speed": 1200}),
         "gcode_macro _OK_COOLDOWN_FAN": _Obj({"speed": 204, "seconds": 60}),
+        "gcode_macro _OK_CHUTE_SNAP": _Obj({"strokes": 5, "speed": 400, "accel": 20000}),
+        "gcode_macro NOZZLE_WIPE_SEQUENCE": _Obj({"use_probe": 0, "max_probe_temp": 150.0}),
+        "gcode_macro _ACE_POST_TOOLCHANGE": _Obj({"startup_min_purge": startup_min_purge}),
         "gcode_macro _PAUSE_RESUME_STATE": _Obj({
             "pause_nozzle_timeout_triggered": 0,
             "pre_pause_temp": int(etemp),
@@ -3933,8 +3944,14 @@ def make_printer(fan_speed=0.8, is_paused=0, curz=30.0, curx=120.0, cury=120.0, 
         }),
         "gcode_macro CUT_TIP": _Obj({"cut_x": -15.0, "cut_current": 1.8, "cut_hold_current": 1.1}),
     })
+    if exclude_objects is not None:
+        p["exclude_object"] = _Obj({
+            "objects": exclude_objects,
+            "excluded_objects": [],
+            "current_object": None,
+        })
     if ace_on:
-        p["output_pin ACE_Pro"] = _Obj({"value": 1})
+        p["output_pin ACE_Pro"] = _Obj({"value": ace_pin_value})
         p["gcode_macro _ACE_STATE"] = _Obj({
             "orig_target": orig_target,
             "startup_toolchange": startup_toolchange,
@@ -3949,7 +3966,10 @@ def make_printer(fan_speed=0.8, is_paused=0, curz=30.0, curx=120.0, cury=120.0, 
         p["gcode_macro _ACE_DETECTED_TOOL"] = _Obj({"tool": detected_tool})
         p["ace"]["toolhead_sensor"] = bool(nozzle_filament) if nozzle_filament is not None else (current_index >= 0)
     if nozzle_filament is not None:
-        p["filament_switch_sensor filament_runout_nozzle"] = _Obj({"filament_detected": bool(nozzle_filament), "enabled": False})
+        p["filament_switch_sensor filament_runout_nozzle"] = _Obj({
+            "filament_detected": bool(nozzle_filament),
+            "enabled": bool(nozzle_sensor_enabled),
+        })
     return p
 
 # --- (a) PAUSE / RESUME / FLUSH_POOP / fan ---
@@ -4069,6 +4089,22 @@ assert any("PURGE_IN_CHUNKS PURGELENGTH=0.0" in l for l in apt_run), apt_run
 assert "RESUME_NOZZLE_WIPE_SEQUENCE" in apt_run and "M106 S180" in apt_run
 assert "RESTORE_GCODE_STATE NAME=purge_state MOVE=1 MOVE_SPEED=100" in apt_run, apt_run
 
+# Print start: the ACE purge is topped up to startup_min_purge (total = pre-loaded + purge); a colour change is not, and nothing is added when nothing was purged
+apt_top, _ = render_macro("_ACE_POST_TOOLCHANGE", make_printer(startup_toolchange=1, startup_min_purge=80), {"PURGELENGTH": 40, "PURGED_AMOUNT": 10})
+assert any(l.startswith("PURGE_IN_CHUNKS PURGELENGTH=70.0 ") and "ALREADY_PURGED=10.0" in l for l in apt_top), apt_top
+apt_more, _ = render_macro("_ACE_POST_TOOLCHANGE", make_printer(startup_toolchange=1, startup_min_purge=80), {"PURGELENGTH": 120, "PURGED_AMOUNT": 10})
+assert any(l.startswith("PURGE_IN_CHUNKS PURGELENGTH=120.0 ") for l in apt_more), apt_more
+apt_mid, _ = render_macro("_ACE_POST_TOOLCHANGE", make_printer(startup_toolchange=0, startup_min_purge=80), {"PURGELENGTH": 40, "PURGED_AMOUNT": 10})
+assert any(l.startswith("PURGE_IN_CHUNKS PURGELENGTH=40.0 ") for l in apt_mid), apt_mid
+apt_zero, _ = render_macro("_ACE_POST_TOOLCHANGE", make_printer(startup_toolchange=1, startup_min_purge=80), {"PURGELENGTH": 0, "PURGED_AMOUNT": 0})
+assert not any(l.startswith("PURGE_IN_CHUNKS") for l in apt_zero), apt_zero
+
+# _OK_CHUTE_SNAP: 5 fast strokes, leaves the fan at FAN= (never the 100 % read back from the throw), restores the limits, never moves unhomed
+snap, _ = render_macro("_OK_CHUTE_SNAP", make_printer(fan_speed=1.0))
+assert snap.count("G1 X276 F24000.0") == 5 and snap.count("G1 X252 F24000.0") == 5, snap
+assert snap[-1] == "M106 S0" and "SET_VELOCITY_LIMIT VELOCITY=600.0 ACCEL=20000.0 MINIMUM_CRUISE_RATIO=0.5" in snap, snap
+assert render_macro("_OK_CHUTE_SNAP", make_printer(homed_axes="xy"))[0] == [], "unhomed: no move"
+
 # _ACE_PREPARE_FOR_RETRACTION parks BEFORE heating, uses _OK_RETRACT_IF_HOT (M83), calls CUT_TIP
 apr, _ = render_macro("_ACE_PREPARE_FOR_RETRACTION", make_printer(cur_temp=50.0), {"PRE_CUT_RETRACT": 2, "TARGET_TEMP": 210})
 assert apr.index("_OK_PARK_PURGE") < apr.index("M109 S210") < apr.index("_OK_RETRACT_IF_HOT LENGTH=2.0 SPEED=600") < apr.index("CUT_TIP"), apr
@@ -4102,11 +4138,12 @@ assert not any("G1 E80" in l for l in g9_ace), g9_ace
 # the old 0.3.8 names are gone: Klipper cut "_OK_G9111_X" at the digits ("Unknown command")
 assert not any("_OK_G9111" in l for l in g9_ace), g9_ace
 # default chute prime is 25 mm (0.3.7 behaviour), passed on to the start chain
-assert any("_OK_START_DETECT_TOOL" in l and "PRIME=25.0" in l for l in g9_ace), g9_ace
+assert any("_OK_START_DETECT_TOOL" in l and "PRIME=80.0" in l for l in g9_ace), g9_ace
 
-# G9111 S60 T210: T is nozzle temp (NOT tool), and PRIME==25 strips Klipper traditional '=' prefix
+# G9111 S60 T210: T is nozzle temp (NOT tool), PRIME==25 strips Klipper traditional '=' prefix,
+# and when xyz is already homed initial G28 / G28 X Y is skipped (F3+F4)
 g9_st, _ = render_macro("G9111", make_printer(ace_on=False, home_z=0, homed_axes="xyz"), {"S": "60", "T": "210", "PRIME": "=25"})
-assert "M104 S210.0" in g9_st and "G28 X Y" in g9_st and "G28" not in g9_st, g9_st
+assert "M104 S210.0" in g9_st and "G28" not in g9_st and "G28 X Y" not in g9_st, g9_st
 assert "LEVIQ_AUTO_ZOFFSET" not in g9_st and "LEVIQ_TEMP_OFFSET TEMP=210.0" in g9_st, g9_st
 assert "_OK_START_DETECT_TOOL TOOL=-1 RETRACT=3.0 PRIME=25.0" in g9_st, g9_st
 
@@ -4212,14 +4249,18 @@ assert "UNDERLINE REPRIME=3.0" in u_std and not any("_OK_START_POST_PRIME" in l 
 u_prime, _ = render_macro("_OK_START_UNDERLINE", make_printer(startup_purged=0), {"RETRACT": 5, "PRIME": 25})
 assert u_prime.index("_OK_START_POST_PRIME PRIME=25.0") < u_prime.index("UNDERLINE REPRIME=3.0"), u_prime
 sp_prime, _ = render_macro("_OK_START_POST_PRIME", make_printer(startup_purged=0), {"PRIME": 25})
-assert sp_prime.index("MOVE_HEAT_POS") < sp_prime.index("G1 E25.0 F300") < sp_prime.index("G1 E-3 F1800") < sp_prime.index("FLUSH_POOP"), sp_prime
+assert sp_prime.index("MOVE_HEAT_POS") < sp_prime.index("MOVE_FLUSH_POS") < sp_prime.index("M106 S0") < sp_prime.index("G1 E22.50 F300") < sp_prime.index("G1 E2.50 F375") < sp_prime.index("G1 E-3 F1800") < sp_prime.index("FLUSH_POOP") < sp_prime.index("_OK_CHUTE_SNAP"), sp_prime
 sp_skip, _ = render_macro("_OK_START_POST_PRIME", make_printer(startup_purged=1), {"PRIME": 25})
 assert not any("G1 E" in l or "FLUSH_POOP" in l for l in sp_skip), sp_skip
 
-# UNDERLINE: M83 explicit, safe Z, slow chute exit if parked over chute, E3.00 + X95 E17, E-0.5, final G92 E0 AFTER RESTORE_GCODE_STATE
+# UNDERLINE: M83 explicit, safe Z, slow chute exit if parked over chute, E3.00 + X95 E17,
+# F8 end sequence (E-0.5 F2400 -> 5mm wipe F3000 -> Z2 F1200, no in-air re-prime), final G92 E0 AFTER RESTORE_GCODE_STATE
 ul, _ = render_macro("UNDERLINE", make_printer(curz=0.5), {"REPRIME": 3})
 assert ul.index("M83") < ul.index("G1 Z2 F1200") < ul.index("G1 X10 Y4 F9600") < ul.index("G1 Z0.28 F1200"), ul
-assert "G1 E3.00 F300" in ul and "G1 X95 E17 F500" in ul and "G1 E-0.5 F300" in ul
+assert "G1 E3.00 F300" in ul and "G1 X95 E17 F500" in ul, ul
+i_line = ul.index("G1 X95 E17 F500")
+assert i_line < ul.index("G1 E-0.5 F2400", i_line) < ul.index("G1 X100.0 F3000", i_line) < ul.index("G1 Z2 F1200", i_line), ul
+assert "G1 E0.5 F300" not in ul, ul
 last_g92_idx = len(ul) - 1 - ul[::-1].index("G92 E0")
 assert ul.index("RESTORE_GCODE_STATE NAME=_ok_underline MOVE=0") < last_g92_idx, f"G92 E0 RESTORE_GCODE_STATE sonrasinda olmali: {ul}"
 ul_chute, _ = render_macro("UNDERLINE", make_printer(curx=278.0, curz=15.0), {"REPRIME": 3})
@@ -4494,9 +4535,12 @@ def _check_purge_line(sim):
     tr = sim.trace
     assert tr.count("G1 X95 E17 F500") == 1, "tam bir purge line olmalı: %s" % tr
     last_chute = max((i for i, l in enumerate(tr) if l in ("G1 X271.5 F1200",)), default=-1)
-    assert tr.index("G1 X95 E17 F500") > last_chute, "purge line, atık oluğundaki temizlikten SONRA gelmeli"
-    assert tr.index("G1 X95 E17 F500") > tr.index("LEVIQ_TEMP_OFFSET TEMP=220.0"), "purge line baskı sıcaklığında/Z-offset sonrası"
-    assert tr[-2:] == ["G92 E0", "echo: G9111 complete."] and tr.index("G1 E-0.5 F300") > tr.index("G1 X95 E17 F500"), tr[-8:]
+    i_pl = tr.index("G1 X95 E17 F500")
+    assert i_pl > last_chute, "purge line, atık oluğundaki temizlikten SONRA gelmeli"
+    assert i_pl > tr.index("LEVIQ_TEMP_OFFSET TEMP=220.0"), "purge line baskı sıcaklığında/Z-offset sonrası"
+    assert tr[-2:] == ["G92 E0", "echo: G9111 complete."], tr[-8:]
+    assert i_pl < tr.index("G1 E-0.5 F2400", i_pl) < tr.index("G1 X100.0 F3000", i_pl) < tr.index("G1 Z2 F1200", i_pl), tr[i_pl:]
+    assert "G1 E0.5 F300" not in tr[i_pl:], tr[i_pl:]
 
 def _slicer_t0_changes_nothing(sim, file_tool=0):
     before = list(sim.trace)
@@ -4507,20 +4551,21 @@ def _slicer_t0_changes_nothing(sim, file_tool=0):
 sa = _start(ace_current=2, nozzle=True, detect=0, tool_map={"0": 2})
 assert "ACE: T0 -> T2" in sa.trace and "ACE: already loaded, nothing to unload or purge" in sa.trace, sa.trace
 assert not any(l.startswith("ACE: load") or l.startswith("ACE: unload") for l in sa.trace), sa.trace
-assert "G1 E25.0 F300" in sa.trace and "G1 E-3 F1800" in sa.trace and sa.trace.index("G1 E25.0 F300") < sa.trace.index("G1 X95 E17 F500"), sa.trace
+assert "G1 E72.00 F300" in sa.trace and "G1 E-3 F1800" in sa.trace and sa.trace.index("G1 E72.00 F300") < sa.trace.index("G1 X95 E17 F500"), sa.trace
 assert sa.trace.count("G1 E3.00 F300") == 1, sa.trace   # purge line re-prime after the prime's E-3
-assert _chute_extrusions(sa.trace).count("G1 E25.0 F300") == 1
+assert _chute_extrusions(sa.trace).count("G1 E72.00 F300") == 1
 _check_purge_line(sa); _slicer_t0_changes_nothing(sa)
 
 # 5b: nozzle holds T1, file wants T2 -> unload T1 (cut+retract), load T2, ACE purge + poop (NO extra prime), purge line
 sb = _start(ace_current=1, nozzle=True, detect=2)
 i_un, i_ld = sb.trace.index("ACE: unload T1 (cut tip + retract)"), sb.trace.index("ACE: load T2 to the nozzle")
 assert i_un < i_ld < sb.trace.index("G1 X95 E17 F500"), sb.trace
-assert "G1 E25.0 F300" not in sb.trace, "ACE zaten purge etti: ikinci prime olmamalı"
-# the ACE purge is the only chute extrusion: 40 mm (50 mm colour-change purge minus the 10 mm the load already pushed),
+assert "G1 E72.00 F300" not in sb.trace, "ACE zaten purge etti: ikinci prime olmamalı"
+# the ACE purge is the only chute extrusion: 70 mm (topped up to the 80 mm of a print start, minus the 10 mm the load already pushed),
 # cooled with the part fan at 100 % and thrown (FLUSH_POOP), fan on while the poop cools
-_purged = sum(float(re.match(r"G1 E([0-9.]+) F", l).group(1)) for l in sb.trace[i_ld:] if re.match(r"G1 E[0-9.]+ F", l) and "X" not in l and not l.startswith("G1 E1.00"))
-assert abs(_purged - 40.0) < 0.01, (_purged, sb.trace[i_ld:])
+i_pl_b = sb.trace.index("echo: Purge line")
+_purged = sum(float(re.match(r"G1 E([0-9.]+) F", l).group(1)) for l in sb.trace[i_ld:i_pl_b] if re.match(r"G1 E[0-9.]+ F", l) and "X" not in l)
+assert abs(_purged - 70.0) < 0.01, (_purged, sb.trace[i_ld:i_pl_b])
 assert sb.trace.index("M106 S255", i_ld) < sb.trace.index("G1 X250 F1200.0", i_ld), sb.trace
 assert sb.state["gcode_macro _PAUSE_RESUME_STATE"]["startup_purged"] == 0, "start sonunda sıfırlanmış olmalı"
 _check_purge_line(sb); _slicer_t0_changes_nothing(sb, 2)
@@ -4530,7 +4575,7 @@ _check_purge_line(sb); _slicer_t0_changes_nothing(sb, 2)
 sc = _start(ace_current=-1, nozzle=True, detect=2, stops=True)
 assert any("UNKNOWN filament in the nozzle" in l and "STOPS" in l for l in sc.trace), sc.trace
 assert "ACE: unknown filament in the nozzle -> cut, retract, try the slots (feed assist first), unload" in sc.trace, sc.trace
-assert not any(l.startswith("ACE: load") for l in sc.trace) and "G1 E25.0 F300" not in sc.trace, sc.trace
+assert not any(l.startswith("ACE: load") for l in sc.trace) and "G1 E72.00 F300" not in sc.trace, sc.trace
 assert sc.trace[-3:] == ["M104 S0", "M140 S0", "M106 S0"] and "could not be verified" in sc.stopped, sc.trace[-5:]
 assert sc.ace.current == -1 and not sc.ace.nozzle
 # the same start after the user checked the tube (state -1, nozzle empty) is case 5d and goes through
@@ -4542,7 +4587,7 @@ _check_purge_line(sc2)
 # 5d: nothing recorded, nozzle empty -> load directly, ACE purge + poop, purge line
 sd = _start(ace_current=-1, nozzle=False, detect=2)
 assert not any("unload" in l or "unknown filament" in l for l in sd.trace if l.startswith("ACE:")), sd.trace
-assert "ACE: load T2 to the nozzle" in sd.trace and "G1 E25.0 F300" not in sd.trace, sd.trace
+assert "ACE: load T2 to the nozzle" in sd.trace and "G1 E72.00 F300" not in sd.trace, sd.trace
 _check_purge_line(sd)
 
 # file without any T command: screen tool map routes T0 -> T3 (nothing loaded) / keep the loaded tool when no map
@@ -4553,7 +4598,7 @@ _check_purge_line(se)
 sf = _start(ace_current=1, nozzle=True, detect=-1, tool_map={}, auto_map={0: 1})
 assert "ACE: T0 -> T1" in sf.trace and "ACE: already loaded, nothing to unload or purge" in sf.trace, sf.trace
 assert not any(l.startswith("ACE: load") or l.startswith("ACE: unload") for l in sf.trace), sf.trace
-assert "G1 E25.0 F300" in sf.trace
+assert "G1 E72.00 F300" in sf.trace
 _check_purge_line(sf)
 # the same file, but the auto map picks another slot for the material: that slot is loaded (wrong filament never printed)
 sf2 = _start(ace_current=1, nozzle=True, detect=-1, tool_map={}, auto_map={0: 3})
@@ -4571,16 +4616,16 @@ assert sf4.trace[-3:] == ["M104 S0", "M140 S0", "M106 S0"] or "M104 S0" in sf4.t
 # no ACE (external spool): prime + poop, purge line, no ACE traffic at all
 sg = _start(ace_on=False, g9111_params={"PRIME": "25"})
 assert not any(l.startswith("ACE") or re.fullmatch(r"T\d+", l) for l in sg.trace), sg.trace
-assert "G1 E25.0 F300" in sg.trace and sg.trace.index("G1 E25.0 F300") < sg.trace.index("G1 X95 E17 F500"), sg.trace
+assert "G1 E22.50 F300" in sg.trace and sg.trace.index("G1 E22.50 F300") < sg.trace.index("G1 X95 E17 F500"), sg.trace
 _check_purge_line(sg)
 sg0 = _start(ace_on=False, g9111_params={"PRIME": "0"})
-assert "G1 E25.0 F300" not in sg0.trace
+assert "G1 E72.00 F300" not in sg0.trace
 _check_purge_line(sg0)
 
 # ACE connected in the config but unplugged (external_spool_mode): behaves like no ACE, purge line still comes
 sh = _start(ace_on=True, ace_current=-1, nozzle=False, detect=1, external_spool_mode=True)
 assert not any(l.startswith("ACE: T") for l in sh.trace), sh.trace
-assert "G1 E25.0 F300" in sh.trace
+assert "G1 E72.00 F300" in sh.trace
 _check_purge_line(sh)
 
 
@@ -4654,7 +4699,7 @@ assert [l for l in pb if not l.startswith(("RESPOND", "_OK_CAL_GUARD"))] == ["PI
 _refused("OK_CAL_PID_BED", {"TEMP": 150}, "outside")
 # clean nozzle helper: same order as G9111 (wipe temperature over the chute -> hot retract -> wipe -> cool to probe temp -> bed -> mesh off)
 cn = _cal("_OK_CAL_CLEAN_NOZZLE", {"BED": 60})
-order = ["M104 S170.0", "M140 S60.0", "MOVE_HEAT_POS", "TEMPERATURE_WAIT SENSOR=extruder MINIMUM=168.0", "_OK_RETRACT_IF_HOT LENGTH=3.0",
+order = ["M106 S0", "M104 S173.0", "M140 S60.0", "MOVE_HEAT_POS", "TEMPERATURE_WAIT SENSOR=extruder MINIMUM=170.0", "_OK_RETRACT_IF_HOT LENGTH=3.0",
          "NOZZLE_WIPE_SEQUENCE", "M106 S255", "M104 S140.0", "TEMPERATURE_WAIT SENSOR=extruder MAXIMUM=142.0", "M106 S0",
          "TEMPERATURE_WAIT SENSOR=heater_bed MINIMUM=58.0", "BED_MESH_CLEAR"]
 assert [l for l in cn if l in order] == order, cn
@@ -4753,7 +4798,7 @@ _stuck["gcode_macro OK_CAL_FLOW"]["saved_valid"] = 1
 _stuck_lines, _ = render_macro("OK_CAL_FLOW", _stuck, {})
 assert not any(l.startswith("SET_GCODE_VARIABLE MACRO=OK_CAL_FLOW VARIABLE=saved_") for l in _stuck_lines) and any("not restored" in l for l in _stuck_lines), _stuck_lines[:12]
 # LeviQ3 thermal Z offset at the tower temperature, like G9111, before the prime / first layer; skipped without LeviQ3
-assert "LEVIQ_TEMP_OFFSET TEMP=220.0" in fl and fl.index("TEMPERATURE_WAIT SENSOR=extruder MINIMUM=218.0") < fl.index("LEVIQ_TEMP_OFFSET TEMP=220.0") < fl.index("_OK_START_POST_PRIME PRIME=25"), fl[:40]
+assert "LEVIQ_TEMP_OFFSET TEMP=220.0" in fl and fl.index("TEMPERATURE_WAIT SENSOR=extruder MINIMUM=218.0") < fl.index("LEVIQ_TEMP_OFFSET TEMP=220.0") < fl.index("_OK_START_POST_PRIME PRIME=80"), fl[:40]
 assert not any(l.startswith("LEVIQ_TEMP_OFFSET") for l in _cal("OK_CAL_FLOW", nozzle_filament=True, has_leviq3=False))
 assert "LEVIQ_TEMP_OFFSET TEMP=245.0" in _cal("OK_CAL_FLOW", {"TEMP": 245}, nozzle_filament=True)
 assert "SET_GCODE_VARIABLE MACRO=OK_CAL_FLOW VARIABLE=saved_pa VALUE=0.0200" in fl and "SET_GCODE_VARIABLE MACRO=OK_CAL_FLOW VARIABLE=saved_accel VALUE=20000.0" in fl, fl[:60]
@@ -4775,8 +4820,8 @@ assert _fsim.state["gcode_macro OK_CAL_FLOW"]["saved_valid"] == 0
 zs = [float(re.match(r"G1 Z([0-9.]+) F600", l).group(1)) for l in fl if re.match(r"G1 Z[0-9.]+ F600", l)]
 assert zs[0] == 0.2 and zs[-1] == 30.0 and all(abs(b - a - 0.2) < 1e-6 for a, b in zip(zs[:-1], zs[1:])), (zs[:3], zs[-3:])
 assert fl.index("SET_VELOCITY_LIMIT ACCEL=500 SQUARE_CORNER_VELOCITY=1") < fl.index("G1 Z0.2 F600"), fl[-14:]
-assert fl.index("_OK_START_POST_PRIME PRIME=25") < fl.index("UNDERLINE REPRIME=3") < fl.index("G1 Z0.2 F600"), "prime + purge line before the tower"
-assert fl.index("TEMPERATURE_WAIT SENSOR=extruder MINIMUM=218.0") < fl.index("_OK_START_POST_PRIME PRIME=25"), "heat first, then prime"
+assert fl.index("_OK_START_POST_PRIME PRIME=80") < fl.index("UNDERLINE REPRIME=3 ADAPTIVE=0") < fl.index("G1 Z0.2 F600"), "prime + fixed purge line before the tower"
+assert fl.index("TEMPERATURE_WAIT SENSOR=extruder MINIMUM=218.0") < fl.index("_OK_START_POST_PRIME PRIME=80"), "heat first, then prime"
 ex = [l for l in fl if re.match(r"G1 X\d+ Y\d+ E", l)]
 assert len(ex) == 4 * 150 and all(re.search(r"X(107|147) Y(107|147)", l) for l in ex), len(ex)   # stays inside the bed, 40 mm square
 assert fl[-1].startswith("RESPOND") and "tower done" in fl[-1] and "SET_PRESSURE_ADVANCE ADVANCE=<PA>" in fl[-1] and "PA = H x 0.00250" in fl[-1], fl[-1]
@@ -4825,6 +4870,244 @@ sim2 = _Sim(st2, _FakeAce())
 sim2.run_macro("_OK_RESUME_REPRIME")
 assert not any(l.startswith("G1 E") for l in sim2.trace) and st2["gcode_macro _PAUSE_RESUME_STATE"]["resume_deficit"] == 0
 
+# =============================================================================================
+# Startup fixes F1-F10 verification
+# =============================================================================================
+
+# --- F1: wipe & print temperature wait thresholds (>= min_extrude_temp when target >= min_extrude_temp) + EXTRUDERTEMP abort ---
+g9_f1_def, _ = render_macro("G9111", make_printer(ace_on=False, min_extrude_temp=170), {"BEDTEMP": "60", "EXTRUDERTEMP": "220"})
+assert "TEMPERATURE_WAIT SENSOR=extruder MINIMUM=170.0" in g9_f1_def, g9_f1_def
+assert "TEMPERATURE_WAIT SENSOR=extruder MINIMUM=168.0" not in g9_f1_def, g9_f1_def
+assert "TEMPERATURE_WAIT SENSOR=extruder MINIMUM=218.0 MAXIMUM=225.0" in g9_f1_def, g9_f1_def
+
+# WIPETEMP=175 -> 173; WIPETEMP=171 -> 170; WIPETEMP=150 (< min_ext) -> 148 (retract skipped cleanly by _OK_RETRACT_IF_HOT)
+g9_f1_175, _ = render_macro("G9111", make_printer(ace_on=False, min_extrude_temp=170), {"BEDTEMP": "60", "EXTRUDERTEMP": "220", "WIPETEMP": "175"})
+assert "TEMPERATURE_WAIT SENSOR=extruder MINIMUM=173.0" in g9_f1_175, g9_f1_175
+assert "M104 S175.0" in g9_f1_175, g9_f1_175
+assert "M104 S173.0" in g9_f1_def and "M104 S170.0" not in g9_f1_def, g9_f1_def
+g9_f1_171, _ = render_macro("G9111", make_printer(ace_on=False, min_extrude_temp=170), {"BEDTEMP": "60", "EXTRUDERTEMP": "171", "WIPETEMP": "171"})
+assert "TEMPERATURE_WAIT SENSOR=extruder MINIMUM=170.0" in g9_f1_171 and "TEMPERATURE_WAIT SENSOR=extruder MINIMUM=170.0 MAXIMUM=176.0" in g9_f1_171, g9_f1_171
+assert "M104 S173.0" in g9_f1_171, g9_f1_171
+g9_f1_170, _ = render_macro("G9111", make_printer(ace_on=False, min_extrude_temp=170), {"BEDTEMP": "60", "EXTRUDERTEMP": "170"})
+assert "TEMPERATURE_WAIT SENSOR=extruder MINIMUM=170.0" in g9_f1_170 and "TEMPERATURE_WAIT SENSOR=extruder MINIMUM=170.0 MAXIMUM=175.0" in g9_f1_170, g9_f1_170
+g9_f1_low_wipe, _ = render_macro("G9111", make_printer(ace_on=False, min_extrude_temp=170), {"BEDTEMP": "60", "EXTRUDERTEMP": "200", "WIPETEMP": "150"})
+assert "TEMPERATURE_WAIT SENSOR=extruder MINIMUM=148.0" in g9_f1_low_wipe and "_OK_RETRACT_IF_HOT LENGTH=3.0" in g9_f1_low_wipe, g9_f1_low_wipe
+assert "M104 S150.0" in g9_f1_low_wipe, g9_f1_low_wipe
+rih_cold, _ = render_macro("_OK_RETRACT_IF_HOT", make_printer(can_extrude=False), {"LENGTH": 3})
+assert any("retract skipped" in l for l in rih_cold) and not any(l.startswith("G1 E") for l in rih_cold), rih_cold
+# Custom min_extrude_temp=180 respected
+g9_f1_180, _ = render_macro("G9111", make_printer(ace_on=False, min_extrude_temp=180), {"BEDTEMP": "60", "EXTRUDERTEMP": "180", "WIPETEMP": "180"})
+assert "TEMPERATURE_WAIT SENSOR=extruder MINIMUM=180.0" in g9_f1_180 and "TEMPERATURE_WAIT SENSOR=extruder MINIMUM=180.0 MAXIMUM=185.0" in g9_f1_180, g9_f1_180
+# EXTRUDERTEMP < min_extrude_temp aborts immediately without heating or moving
+g9_f1_abort, _ = render_macro("G9111", make_printer(ace_on=False, min_extrude_temp=170), {"BEDTEMP": "60", "EXTRUDERTEMP": "165"})
+assert any(l.startswith("_OK_START_ABORT MSG=") and "min_extrude_temp" in l for l in g9_f1_abort), g9_f1_abort
+assert not any(re.match(r"(M109|M104 S(?!0\b)|M140 S(?!0\b)|G28|MOVE_HEAT_POS|G1 |NOZZLE_WIPE)", l) for l in g9_f1_abort), g9_f1_abort
+assert g9_f1_abort.index("M104 S0") < g9_f1_abort.index([l for l in g9_f1_abort if l.startswith("_OK_START_ABORT")][0]) and "M140 S0" in g9_f1_abort, g9_f1_abort
+s_f1_abort = _start(ace_on=False, g9111_params={"BEDTEMP": "60", "EXTRUDERTEMP": "160"}, stops=True)
+assert "min_extrude_temp" in s_f1_abort.stopped
+assert not any(re.match(r"(M109|M104 S(?!0\b)|M140 S(?!0\b)|G28|G1 )", l) for l in s_f1_abort.trace), s_f1_abort.trace
+
+# --- F2: M106 S0 right after cancelling ok_cooldown_fan_off ---
+i_cd = g9_f1_def.index("UPDATE_DELAYED_GCODE ID=ok_cooldown_fan_off DURATION=0")
+assert g9_f1_def[i_cd + 1] == "M106 S0", g9_f1_def[:i_cd + 5]
+
+# --- F3 + F4: Homing sequence, pre-G28 hot nozzle cooling, clean Z when home_z=0 & unhomed, skip 140C cool when no Z/mesh ---
+# Unhomed + cold nozzle (25C): M104 S140 + M140 S60 -> no pre-G28 cool -> G28 -> MOVE_HEAT_POS -> M104 S173 (3C above the 170 wait so can_extrude stays true) -> wait 170 -> retract -> wipe
+g9_uh_cold, _ = render_macro("G9111", make_printer(ace_on=False, homed_axes="", cur_temp=25.0), {"BEDTEMP": "60", "EXTRUDERTEMP": "220"})
+assert g9_uh_cold.index("M104 S140.0") < g9_uh_cold.index("G28") < g9_uh_cold.index("MOVE_HEAT_POS") < g9_uh_cold.index("M104 S173.0") < g9_uh_cold.index("TEMPERATURE_WAIT SENSOR=extruder MINIMUM=170.0") < g9_uh_cold.index("_OK_RETRACT_IF_HOT LENGTH=3.0") < g9_uh_cold.index("NOZZLE_WIPE_SEQUENCE"), g9_uh_cold
+assert g9_uh_cold.index("M140 S60.0") < g9_uh_cold.index("G28"), g9_uh_cold
+assert "TEMPERATURE_WAIT SENSOR=extruder MAXIMUM=150.0" not in g9_uh_cold, g9_uh_cold
+
+# Unhomed + hot nozzle (220C > 140+10): fan 100% + TEMPERATURE_WAIT MAXIMUM=150 + fan off BEFORE G28
+g9_uh_hot, _ = render_macro("G9111", make_printer(ace_on=False, homed_axes="", cur_temp=220.0), {"BEDTEMP": "60", "EXTRUDERTEMP": "220"})
+i_m150 = g9_uh_hot.index("TEMPERATURE_WAIT SENSOR=extruder MAXIMUM=150.0")
+assert g9_uh_hot.index("M104 S140.0") < g9_uh_hot.index("M106 S255") < i_m150 < g9_uh_hot.index("M106 S0", i_m150) < g9_uh_hot.index("G28"), g9_uh_hot
+
+# Already homed xyz (even hot 220C): skip initial G28 and skip pre-G28 cool completely
+g9_homed_hot, _ = render_macro("G9111", make_printer(ace_on=False, homed_axes="xyz", cur_temp=220.0), {"BEDTEMP": "60", "EXTRUDERTEMP": "220"})
+assert "G28" not in g9_homed_hot and "G28 X Y" not in g9_homed_hot, g9_homed_hot
+assert "TEMPERATURE_WAIT SENSOR=extruder MAXIMUM=150.0" not in g9_homed_hot, g9_homed_hot
+assert g9_homed_hot.index("MOVE_HEAT_POS") < g9_homed_hot.index("M104 S173.0"), g9_homed_hot
+
+# home_z=0 but Z NOT homed at start: after wipe + 140C cool + bed wait, do plain clean G28 Z (NOT LEVIQ_AUTO_ZOFFSET)
+g9_hz0_uh, _ = render_macro("G9111", make_printer(ace_on=False, homed_axes="", cur_temp=25.0, home_z=0, bed_mesh=0, has_leviq3=True), {"BEDTEMP": "60", "EXTRUDERTEMP": "220"})
+assert "LEVIQ_AUTO_ZOFFSET" not in g9_hz0_uh, g9_hz0_uh
+assert g9_hz0_uh.index("NOZZLE_WIPE_SEQUENCE") < g9_hz0_uh.index("TEMPERATURE_WAIT SENSOR=extruder MAXIMUM=142.0") < g9_hz0_uh.index("TEMPERATURE_WAIT SENSOR=heater_bed MINIMUM=58.0") < g9_hz0_uh.index("G28 Z"), g9_hz0_uh
+
+# home_z=0 + bed_mesh=0 + xyz homed: keep existing Z, SKIP 140C cooling, still wait for bed, go straight to print temp
+g9_fast, _ = render_macro("G9111", make_printer(ace_on=False, homed_axes="xyz", home_z=0, bed_mesh=0), {"BEDTEMP": "60", "EXTRUDERTEMP": "220"})
+assert "G28" not in g9_fast and "G28 Z" not in g9_fast and "LEVIQ_AUTO_ZOFFSET" not in g9_fast, g9_fast
+assert "TEMPERATURE_WAIT SENSOR=extruder MAXIMUM=142.0" not in g9_fast, g9_fast
+assert g9_fast.index("NOZZLE_WIPE_SEQUENCE") < g9_fast.index("TEMPERATURE_WAIT SENSOR=heater_bed MINIMUM=58.0") < g9_fast.index("M104 S220.0"), g9_fast
+
+# home_z=0 + bed_mesh=1 + xyz homed: keep existing Z, STILL cool to 140C before BED_MESH_CALIBRATE
+g9_mesh_only, _ = render_macro("G9111", make_printer(ace_on=False, homed_axes="xyz", home_z=0, bed_mesh=1), {"BEDTEMP": "60", "EXTRUDERTEMP": "220"})
+assert "G28 Z" not in g9_mesh_only and "LEVIQ_AUTO_ZOFFSET" not in g9_mesh_only, g9_mesh_only
+assert g9_mesh_only.index("TEMPERATURE_WAIT SENSOR=extruder MAXIMUM=142.0") < g9_mesh_only.index("BED_MESH_CALIBRATE PROFILE=adaptive ADAPTIVE=1"), g9_mesh_only
+
+# --- F5: bed_mesh=0 profile selection based on mesh_params full-bed coverage ---
+_full_mp = {"min_x": 15.0, "max_x": 240.0, "min_y": 15.0, "max_y": 235.0}
+_tol_mp = {"min_x": 15.8, "max_x": 239.2, "min_y": 15.5, "max_y": 234.5}
+_small_mp = {"min_x": 95.0, "max_x": 155.0, "min_y": 110.0, "max_y": 145.0}
+# Small adaptive active + default exists -> loads default (NOT adaptive)
+g9_m_small, _ = render_macro("G9111", make_printer(ace_on=False, bed_mesh=0, mesh_profile_name="adaptive", mesh_profiles={"adaptive": {"mesh_params": _small_mp}, "default": {"mesh_params": _full_mp}}), {"BEDTEMP": "60", "EXTRUDERTEMP": "220"})
+assert "BED_MESH_PROFILE LOAD=default" in g9_m_small and "BED_MESH_PROFILE LOAD=adaptive" not in g9_m_small, g9_m_small
+# Full custom profile active -> loads custom profile
+g9_m_custom, _ = render_macro("G9111", make_printer(ace_on=False, bed_mesh=0, mesh_profile_name="pei_70", mesh_profiles={"pei_70": {"mesh_params": _full_mp}, "default": {"mesh_params": _full_mp}}), {"BEDTEMP": "60", "EXTRUDERTEMP": "220"})
+assert "BED_MESH_PROFILE LOAD=pei_70" in g9_m_custom and "BED_MESH_PROFILE LOAD=default" not in g9_m_custom, g9_m_custom
+# Full adaptive within +/-1mm tolerance -> loads adaptive
+g9_m_full_ad, _ = render_macro("G9111", make_printer(ace_on=False, bed_mesh=0, mesh_profile_name="adaptive", mesh_profiles={"adaptive": {"mesh_params": _tol_mp}, "default": {"mesh_params": _full_mp}}), {"BEDTEMP": "60", "EXTRUDERTEMP": "220"})
+assert "BED_MESH_PROFILE LOAD=adaptive" in g9_m_full_ad, g9_m_full_ad
+# Small adaptive + NO default -> clears stale partial mesh and continues without mesh with message
+g9_m_none, _ = render_macro("G9111", make_printer(ace_on=False, bed_mesh=0, home_z=0, homed_axes="xyz", mesh_profile_name="adaptive", mesh_profiles={"adaptive": {"mesh_params": _small_mp}}), {"BEDTEMP": "60", "EXTRUDERTEMP": "220"})
+assert not any(l.startswith("BED_MESH_PROFILE LOAD=") for l in g9_m_none), g9_m_none
+assert "BED_MESH_CLEAR" in g9_m_none and any("without bed mesh" in l for l in g9_m_none), g9_m_none
+# Empty profile_name + NO default -> continues without mesh with message
+g9_m_empty, _ = render_macro("G9111", make_printer(ace_on=False, bed_mesh=0, home_z=0, homed_axes="xyz", mesh_profile_name="", mesh_profiles={}), {"BEDTEMP": "60", "EXTRUDERTEMP": "220"})
+assert not any(l.startswith("BED_MESH_PROFILE LOAD=") for l in g9_m_empty) and any("without bed mesh" in l for l in g9_m_empty), g9_m_empty
+
+# --- F5b: the wipe puts back only a STORED mesh. An adaptive mesh of a file with objects lives in memory under a
+# made-up name ("adaptive-<id>"); loading that name raises "Unknown profile" and stops the next print start ---
+def _wipe_mesh(name, profiles):
+    out, _ = render_macro("NOZZLE_WIPE_SEQUENCE", make_printer(mesh_profile_name=name, mesh_profiles=profiles))
+    assert out.count("BED_MESH_CLEAR") == 1 and out.index("BED_MESH_CLEAR") < next(i for i, l in enumerate(out) if l.startswith("_OK_WIPE_SCRUB")), out
+    assert out[-1].startswith("RESTORE_GCODE_STATE NAME=wipe_nozzle_state"), out
+    return [l for l in out if l.startswith("BED_MESH_PROFILE")], [l for l in out if "not stored" in l]
+assert _wipe_mesh("adaptive-7F3A10", {"default": {}, "adaptive": {}})[0] == [], "kaydedilmemiş uyarlamalı mesh yüklenmeye çalışılıyor"
+assert len(_wipe_mesh("adaptive-7F3A10", {"default": {}})[1]) == 1
+assert _wipe_mesh("adaptive-7F3A10", {})[0] == []
+for _n in ("default", "adaptive", "pei_70"):
+    assert _wipe_mesh(_n, {"default": {}, "adaptive": {}, "pei_70": {}}) == (["BED_MESH_PROFILE LOAD=" + _n], []), _n
+assert _wipe_mesh("", {"default": {}}) == ([], [])
+
+# --- F6 & F8: Adaptive UNDERLINE with exclude_object + balanced net E and horizontal wipe ---
+# Centered object (X95..155, Y110..145): y_line=100, x0=95, len=60, x_end=155, E=12.00, wipe X160
+ul_ad, _ = render_macro("UNDERLINE", make_printer(exclude_objects=[{"name": "BENCHY", "polygon": [[95, 110], [155, 110], [155, 145], [95, 145]]}]), {"REPRIME": 3})
+assert "G1 X95.0 Y100.0 F9600" in ul_ad and "G1 X155.0 E12.00 F500" in ul_ad, ul_ad
+i_ad = ul_ad.index("G1 X155.0 E12.00 F500")
+assert i_ad < ul_ad.index("G1 E-0.5 F2400", i_ad) < ul_ad.index("G1 X160.0 F3000", i_ad) < ul_ad.index("G1 Z2 F1200", i_ad), ul_ad
+assert "G1 E0.5 F300" not in ul_ad, ul_ad
+# the line ends relieved by 0.5 mm; the slicer unretract after the travel refills it
+assert _tip_after(ul_ad) == -0.5, (_tip_after(ul_ad), ul_ad)
+
+# Small object near right edge (X220..240, Y50..70): len clamped to 40, x0 shifted to 205, x_end=245, E=8.00, wipe clamped to 250
+ul_right, _ = render_macro("UNDERLINE", make_printer(exclude_objects=[{"name": "SMALL", "polygon": [[220, 50], [240, 50], [240, 70], [220, 70]]}]), {"REPRIME": 1})
+assert "G1 X205.0 Y40.0 F9600" in ul_right and "G1 X245.0 E8.00 F500" in ul_right and "G1 X250.0 F3000" in ul_right, ul_right
+assert _tip_after(ul_right) == -0.5, ul_right
+
+# Large object (X5..245, Y50..200): len clamped to 85, x0=max(10,5)=10, y_line=40, x_end=95, E=17.00
+ul_wide, _ = render_macro("UNDERLINE", make_printer(exclude_objects=[{"name": "WIDE", "polygon": [[5, 50], [245, 50], [245, 200], [5, 200]]}]), {"REPRIME": 3})
+assert "G1 X10.0 Y40.0 F9600" in ul_wide and "G1 X95.0 E17.00 F500" in ul_wide and "G1 X100.0 F3000" in ul_wide, ul_wide
+
+# Front object (min_y=12 -> y_line=2 < 4) or object without polygon -> fallback X10->95 Y4 E17
+ul_front, _ = render_macro("UNDERLINE", make_printer(exclude_objects=[{"name": "FRONT", "polygon": [[100, 12], [150, 12], [150, 50], [100, 50]]}]), {"REPRIME": 3})
+assert "G1 X10 Y4 F9600" in ul_front and "G1 X95 E17 F500" in ul_front, ul_front
+ul_nopoly, _ = render_macro("UNDERLINE", make_printer(exclude_objects=[{"name": "NOPOLY", "center": [125, 125]}]), {"REPRIME": 3})
+assert "G1 X10 Y4 F9600" in ul_nopoly and "G1 X95 E17 F500" in ul_nopoly, ul_nopoly
+
+# End-to-end E tip balance after full G9111 (no-ACE, ACE same-slot, ACE switch, PRIME=0)
+for label, sim in (("same-slot", sa), ("switch", sb), ("empty-load", sd), ("no-ACE", sg), ("no-ACE-P0", sg0)):
+    assert _tip_after(sim.trace) == -0.5, (label, _tip_after(sim.trace), [l for l in sim.trace if "E" in l])
+
+# --- F9: No-ACE PRINT_END / CANCEL_PRINT (no CUT_TIP, no -50, short hot retract only) + G9111 empty sensor abort ---
+pe_noace_hot, _ = render_macro("PRINT_END", make_printer(ace_on=False, can_extrude=True, curz=20.0))
+assert "CUT_TIP" not in pe_noace_hot and not any("FORCE_MOVE" in l for l in pe_noace_hot), pe_noace_hot
+assert "_OK_RETRACT_IF_HOT LENGTH=2" in pe_noace_hot, pe_noace_hot
+pe_noace_cold, _ = render_macro("PRINT_END", make_printer(ace_on=False, can_extrude=False, cur_temp=80.0, curz=20.0))
+assert "CUT_TIP" not in pe_noace_cold and not any("FORCE_MOVE" in l for l in pe_noace_cold) and not any("_OK_RETRACT_IF_HOT" in l for l in pe_noace_cold), pe_noace_cold
+
+cp_noace_hot, _ = render_macro("CANCEL_PRINT", make_printer(ace_on=False, can_extrude=True, cur_temp=210.0))
+assert "CUT_TIP" not in cp_noace_hot and not any("FORCE_MOVE" in l for l in cp_noace_hot), cp_noace_hot
+assert cp_noace_hot.index("_OK_RETRACT_IF_HOT LENGTH=5") < cp_noace_hot.index("M104 S0"), cp_noace_hot
+cp_noace_cold, _ = render_macro("CANCEL_PRINT", make_printer(ace_on=False, can_extrude=False, cur_temp=80.0))
+assert "CUT_TIP" not in cp_noace_cold and not any("FORCE_MOVE" in l for l in cp_noace_cold) and not any("_OK_RETRACT_IF_HOT" in l for l in cp_noace_cold), cp_noace_cold
+assert cp_noace_cold.index("M104 S0") < cp_noace_cold.index("M140 S0"), cp_noace_cold
+# RESUME with the ACE on, no ACE tool loaded (active=-1) and an empty nozzle: refuse before touching anything.
+# The ACE driver keeps the Klipper runout switch disabled while the ACE runs, so only the live switch state counts.
+for sensor_on in (False, True):
+    try:
+        render_macro("RESUME", make_printer(ace_on=True, is_paused=1, active_tool=-1, nozzle_filament=False, nozzle_sensor_enabled=sensor_on))
+        raise AssertionError("RESUME must refuse with active=-1 and an empty nozzle")
+    except MacroError as exc:
+        assert "no ACE tool is loaded" in str(exc), str(exc)
+# ... but goes on when the nozzle has filament, or the ACE is unplugged (external spool)
+for kw in ({"nozzle_filament": True, "nozzle_sensor_enabled": False},
+           {"nozzle_filament": False, "nozzle_sensor_enabled": True, "external_spool_mode": True}):
+    rs_ok, _ = render_macro("RESUME", make_printer(ace_on=True, is_paused=1, active_tool=-1, **kw))
+    assert any(l.startswith("_OK_RESUME_PURGE") for l in rs_ok), (kw, rs_ok)
+# a loaded ACE tool is reactivated as before
+rs_act, _ = render_macro("RESUME", make_printer(ace_on=True, is_paused=1, active_tool=2, nozzle_filament=False, nozzle_sensor_enabled=True))
+assert "ACE_CHANGE_TOOL TOOL=2 RAW=1" in rs_act, rs_act
+
+# Disconnected ACE (pin on, external_spool_mode): same short retract as no ACE, the ACE handler is not called
+pe_ext, _ = render_macro("PRINT_END", make_printer(ace_on=True, external_spool_mode=True, can_extrude=True, curz=20.0))
+assert "_OK_RETRACT_IF_HOT LENGTH=2" in pe_ext and not any(l.startswith("_ACE_HANDLE_PRINT_END") for l in pe_ext), pe_ext
+cp_ext, _ = render_macro("CANCEL_PRINT", make_printer(ace_on=True, external_spool_mode=True, can_extrude=True, cur_temp=210.0))
+assert cp_ext.index("_OK_RETRACT_IF_HOT LENGTH=5") < cp_ext.index("M104 S0") and not any(l.startswith("_ACE_HANDLE_PRINT_END") for l in cp_ext), cp_ext
+
+# Hot (245C) + homed + home_z=0 + bed_mesh=0 + PLA 200C: no probe cool-down, so cool to <=205 before the two-sided print wait
+g9_hot_fast, _ = render_macro("G9111", make_printer(ace_on=False, homed_axes="xyz", home_z=0, bed_mesh=0, cur_temp=245.0), {"BEDTEMP": "60", "EXTRUDERTEMP": "200"})
+i_p = g9_hot_fast.index("M104 S200.0")
+assert i_p < g9_hot_fast.index("_OK_COOL_TO_PRINT_TEMP TARGET=200.0", i_p) < g9_hot_fast.index("TEMPERATURE_WAIT SENSOR=extruder MINIMUM=198.0 MAXIMUM=205.0", i_p), g9_hot_fast[i_p:]
+# the helper reads the live temperature when it runs (the G9111 template is rendered once, at the start)
+ct_hot, _ = render_macro("_OK_COOL_TO_PRINT_TEMP", make_printer(cur_temp=245.0), {"TARGET": "200.0"})
+assert ct_hot.index("M106 S255") < ct_hot.index("TEMPERATURE_WAIT SENSOR=extruder MAXIMUM=205.0") < ct_hot.index("M106 S0"), ct_hot
+ct_ok, _ = render_macro("_OK_COOL_TO_PRINT_TEMP", make_printer(cur_temp=204.0), {"TARGET": "200.0"})
+assert not any(l.startswith(("M106", "TEMPERATURE_WAIT")) for l in ct_ok), ct_ok
+
+# Partly homed (Z homed, X not) + hot: plain G28 re-homes Z, so cool first
+g9_part, _ = render_macro("G9111", make_printer(ace_on=False, homed_axes="yz", cur_temp=220.0), {"BEDTEMP": "60", "EXTRUDERTEMP": "220"})
+assert g9_part.index("M106 S255") < g9_part.index("TEMPERATURE_WAIT SENSOR=extruder MAXIMUM=150.0") < g9_part.index("G28"), g9_part
+# Partly homed + home_z=0: the plain G28 re-homed Z with the dirty nozzle, so Z is homed again after the wipe
+g9_part_hz0, _ = render_macro("G9111", make_printer(ace_on=False, homed_axes="yz", cur_temp=25.0, home_z=0, bed_mesh=0), {"BEDTEMP": "60", "EXTRUDERTEMP": "220"})
+assert g9_part_hz0.index("G28") < g9_part_hz0.index("NOZZLE_WIPE_SEQUENCE") < g9_part_hz0.index("TEMPERATURE_WAIT SENSOR=extruder MAXIMUM=142.0") < g9_part_hz0.index("G28 Z"), g9_part_hz0
+# Abort with an ACE driver present: the pending tool map is dropped before stopping
+g9_ab_map, _ = render_macro("G9111", make_printer(ace_on=True, min_extrude_temp=170), {"BEDTEMP": "60", "EXTRUDERTEMP": "160"})
+i_ab = [i for i, l in enumerate(g9_ab_map) if l.startswith("_OK_START_ABORT")][0]
+assert g9_ab_map.index("ACE_SET_TOOL_MAP CLEAR=1") < i_ab, g9_ab_map
+
+# UNDERLINE ADAPTIVE=0 ignores exclude_object (calibration prints, stale objects)
+ul_fixed, _ = render_macro("UNDERLINE", make_printer(exclude_objects=[{"name": "C", "polygon": [[95, 110], [155, 110], [155, 145], [95, 145]]}]), {"REPRIME": 3, "ADAPTIVE": 0})
+assert "G1 X10 Y4 F9600" in ul_fixed and "G1 X95 E17 F500" in ul_fixed, ul_fixed
+
+# Calibration clean: unhomed + hot -> probe temp, fan cool-down, G28, then the wipe temperature
+cn_hot = _cal("_OK_CAL_CLEAN_NOZZLE", {"BED": 60}, homed_axes="", cur_temp=210.0)
+assert cn_hot.index("M104 S140.0") < cn_hot.index("M106 S255") < cn_hot.index("TEMPERATURE_WAIT SENSOR=extruder MAXIMUM=150.0") < cn_hot.index("G28") < cn_hot.index("M104 S173.0") < cn_hot.index("MOVE_HEAT_POS"), cn_hot
+cn_homed = _cal("_OK_CAL_CLEAN_NOZZLE", {"BED": 60}, homed_axes="xyz", cur_temp=210.0)
+assert "G28" not in cn_homed and cn_homed.index("M104 S173.0") < cn_homed.index("MOVE_HEAT_POS"), cn_homed
+
+# ACE_Pro pin=0 behaves like no-ACE
+cp_pin0_hot, _ = render_macro("CANCEL_PRINT", make_printer(ace_on=True, ace_pin_value=0, can_extrude=True, cur_temp=210.0))
+assert "CUT_TIP" not in cp_pin0_hot and "_ACE_HANDLE_PRINT_END" not in " ".join(cp_pin0_hot) and "_OK_RETRACT_IF_HOT LENGTH=5" in cp_pin0_hot, cp_pin0_hot
+
+# G9111 early abort when ACE not used + nozzle sensor enabled + no filament detected
+for kw in (
+    {"ace_on": False, "nozzle_filament": False, "nozzle_sensor_enabled": True},
+    {"ace_on": True, "ace_pin_value": 0, "nozzle_filament": False, "nozzle_sensor_enabled": True},
+    {"ace_on": True, "external_spool_mode": True, "nozzle_filament": False, "nozzle_sensor_enabled": True},
+):
+    g9_nf, _ = render_macro("G9111", make_printer(**kw), {"BEDTEMP": "60", "EXTRUDERTEMP": "220"})
+    assert any(l.startswith("_OK_START_ABORT MSG=") and "filament" in l.lower() for l in g9_nf), (kw, g9_nf)
+    assert not any(re.match(r"(M109|M104 S(?!0\b)|M140 S(?!0\b)|G28|MOVE_HEAT_POS|G1 |NOZZLE_WIPE)", l) for l in g9_nf), (kw, g9_nf)
+    assert "M104 S0" in g9_nf and "M140 S0" in g9_nf, (kw, g9_nf)
+# Does NOT abort when filament is detected, or sensor disabled, or ACE active
+for kw in (
+    {"ace_on": False, "nozzle_filament": True, "nozzle_sensor_enabled": True},
+    {"ace_on": False, "nozzle_filament": False, "nozzle_sensor_enabled": False},
+    {"ace_on": True, "external_spool_mode": False, "nozzle_filament": False, "nozzle_sensor_enabled": True},
+):
+    g9_ok, _ = render_macro("G9111", make_printer(**kw), {"BEDTEMP": "60", "EXTRUDERTEMP": "220"})
+    assert not any(l.startswith("_OK_START_ABORT") for l in g9_ok) and "M140 S60.0" in g9_ok, (kw, g9_ok)
+
+# --- F10: G9111 resets _ACE_STATE.startup_toolchange=0 at start; PRINT_END & CANCEL_PRINT reset G9111 one-shot vars ---
+assert "SET_GCODE_VARIABLE MACRO=_ACE_STATE VARIABLE=startup_toolchange VALUE=0" in g9_ace, g9_ace
+assert g9_ace.index("SET_GCODE_VARIABLE MACRO=_ACE_STATE VARIABLE=startup_toolchange VALUE=0") < g9_ace.index("M140 S60.0"), g9_ace
+assert not any("startup_toolchange" in l for l in g9_noace), g9_noace
+for end_lines in (pe_ace, pe_noace_hot, cp_hot, cp_noace_hot):
+    assert "SET_GCODE_VARIABLE MACRO=G9111 VARIABLE=bed_mesh VALUE=1" in end_lines, end_lines
+    assert "SET_GCODE_VARIABLE MACRO=G9111 VARIABLE=home_z VALUE=1" in end_lines, end_lines
+    assert "SET_GCODE_VARIABLE MACRO=G9111 VARIABLE=initial_tool VALUE=-1" in end_lines, end_lines
+
 if os.environ.get("OK_TRACE"):
     for label, sim in (("5a", sa), ("5b", sb), ("5c", sc), ("5d", sd), ("no-ACE", sg)):
         print("=== TRACE", label)
@@ -4832,6 +5115,15 @@ if os.environ.get("OK_TRACE"):
             print("   ", l)
 PY
 pass "T3 makro doğrulama (PAUSE/RESUME/FLUSH_POOP/fan, renk değişimi purge/chunk, G9111/UNDERLINE) geçti"
+
+echo "25c. Sanal yazıcı: gerçek Klipper + gerçek ACE sürücüsü ile baskı başlangıcı (21 senaryo, ~90 s)..."
+SIM_RC=0
+python3 "$PROJECT_ROOT/sim/test_start_sim.py" || SIM_RC=$?
+case "$SIM_RC" in
+    0) pass "Sanal yazıcıda baskı başlangıcı geçti" ;;
+    77) echo "   ATLANDI: sanal yazıcı dosyaları bu bilgisayarda yok (yukarıdaki listeye bakın)" ;;
+    *) fail "Sanal yazıcıda baskı başlangıcı hatalı" ;;
+esac
 
 echo "26. kobra-screen/app.sh harici girdi POSIX/BusyBox/shellcheck denetimi (kapsam dışı dosya)..."
 KS_SCAN_OK=1

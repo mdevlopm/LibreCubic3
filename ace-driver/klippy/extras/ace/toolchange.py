@@ -216,6 +216,8 @@ class ToolchangeOrchestrator:
         status = None
         mgr._pre_toolchange_done = False
         mgr._pre_toolchange_fan_pwm = None
+        mgr._toolchange_load_started = False
+        mgr._toolchange_unknown_unverified = False
         gcode_move = mgr.printer.lookup_object("gcode_move")
 
         toolhead_sensor = mgr.get_switch_state(SENSOR_TOOLHEAD)
@@ -290,6 +292,7 @@ class ToolchangeOrchestrator:
                 # The only sensor left is the nozzle one: it is empty now, but nothing proves WHICH slot
                 # the filament came from (the first slot tried clears it) or that the tube is free. A wrong
                 # guess leaves the old filament in the tube and loading would push the new one on top of it.
+                mgr._toolchange_unknown_unverified = True
                 raise Exception(
                     "Unknown filament was pulled out of the nozzle, but the slot it came from could not be "
                     "verified (this printer has no path sensor). Check the tube and the ACE for left-over "
@@ -534,6 +537,7 @@ class ToolchangeOrchestrator:
                         )
 
             mgr.gcode.respond_info(f"ACE[{target_ace.instance_num}]: Loading tool {target_tool}...")
+            mgr._toolchange_load_started = True
 
             if not mgr.toolhead_extrusion_allowed:
                 purged_amount = 0.0
@@ -641,6 +645,7 @@ class ToolchangeOrchestrator:
 
         mgr._pre_toolchange_done = False
         mgr._pre_toolchange_fan_pwm = None
+        mgr._toolchange_load_started = False
         return status
 
     def restore_pre_toolchange_state(self):

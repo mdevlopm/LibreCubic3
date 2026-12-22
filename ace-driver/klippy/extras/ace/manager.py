@@ -90,6 +90,9 @@ class AceManager:
         self._retract_speed_override = None
         self._pre_toolchange_done = False
         self._pre_toolchange_fan_pwm = None
+        self._toolchange_load_started = None
+        self._toolchange_unknown_unverified = False
+        self._registered_tool_commands = set()
         self._shared_bus_init_pending = set()
 
         if self.ace_count < 1:
@@ -171,6 +174,12 @@ class AceManager:
                 f"ACE[{instance_num}]: Loaded instance (T{instance.tool_offset}-T{instance.tool_offset + 3})"
             )
 
+        # T0..T15 for file tools beyond the physical ACE slots (mapped via
+        # ACE_SET_TOOL_MAP) are registered at klippy:connect, once every config
+        # section exists: a user [gcode_macro T<n>] placed after [ace] in the
+        # config must win instead of failing Klipper start-up with a duplicate
+        # command error.
+
         # Load persisted inventory for all instances
         self._load_all_inventories()
 
@@ -234,6 +243,7 @@ class AceManager:
 
         # Register event handlers
         handler = self.printer.register_event_handler
+        handler("klippy:connect", self._handle_connect_register_tools)
         handler("klippy:ready", self._handle_ready)
         handler("klippy:disconnect", self._handle_disconnect)
         handler("klippy:shutdown", self._handle_shutdown)
@@ -269,6 +279,10 @@ class AceManager:
         return self.printer
 
     # ========== Lifecycle ==========
+
+    def _handle_connect_register_tools(self):
+        """Register the file tool commands T0..T15 not taken by ACE slots or user macros."""
+        self.register_file_tool_macros()
 
     def _handle_ready(self):
         """
@@ -752,6 +766,9 @@ class AceManager:
         cleared when that print ends, is cancelled or never starts.
         """
         self._tool_map = {int(k): int(v) for k, v in dict(mapping or {}).items()}
+        for src in self._tool_map:
+            if src >= 0:
+                self.register_tool_command(src, desc=f"Select file tool {src} (ACE tool map)")
         self._tool_map_set_time = self.reactor.monotonic()
         self._tool_map_active = False
         mapper = getattr(self, "_auto_tool_mapper", None)
@@ -934,6 +951,50 @@ class AceManager:
         """Restore Z-hop and fan state after a failed toolchange before PAUSE (ERR-09 / C-21)."""
         return self._toolchange_orchestrator.restore_pre_toolchange_state()
 
+    DEFAULT_FILE_TOOL_COUNT = 16  # Register T0..T15 for file tools (tool map targets)
+
+    def _is_tool_command_registered(self, macro_name):
+        """Return True if T<n> is already registered by ACE, a user macro, or Klipper."""
+        if macro_name in getattr(self, "_registered_tool_commands", ()):
+            return True
+        if self.printer.lookup_object(f"gcode_macro {macro_name}", None) is not None:
+            return True
+        for attr in ("ready_gcode_handlers", "base_gcode_handlers", "gcode_handlers"):
+            handlers = getattr(self.gcode, attr, None)
+            if isinstance(handlers, dict) and macro_name in handlers:
+                return True
+        return False
+
+    def register_tool_command(self, tool_idx, desc=None):
+        """Register a single T<tool_idx> command unless already registered.
+
+        Skips user-defined ``gcode_macro T<n>`` overrides and any name already
+        registered (Klipper raises on duplicate ``register_command``).
+        """
+        idx = int(tool_idx)
+        macro_name = f"T{idx}"
+        if self._is_tool_command_registered(macro_name):
+            return False
+
+        def tool_macro(gcmd, _idx=idx):
+            commands.cmd_ACE_CHANGE_TOOL(self, gcmd, _idx)
+
+        if desc is None:
+            desc = f"Select tool {idx} (ACE)"
+        self.gcode.register_command(macro_name, tool_macro, desc=desc)
+        if not hasattr(self, "_registered_tool_commands"):
+            self._registered_tool_commands = set()
+        self._registered_tool_commands.add(macro_name)
+        return True
+
+    def register_file_tool_macros(self, count=DEFAULT_FILE_TOOL_COUNT):
+        """Register T0..T<count-1> so mapped file tools beyond physical ACE slots exist."""
+        for tool_idx in range(count):
+            self.register_tool_command(
+                tool_idx,
+                desc=f"Select file tool {tool_idx} (ACE tool map)",
+            )
+
     def register_tool_macros(self, instance_num):
         """
         Register T<n> commands for given instance.
@@ -942,28 +1003,13 @@ class AceManager:
         Instance 1: T4, T5, T6, T7
         Etc.
 
-        If user has defined a gcode_macro for a tool (e.g., for Spoolman integration),
-        skip auto-registration to allow user's macro to take precedence.
+        If user has defined a gcode_macro for a tool (e.g., for Spoolman integration)
+        or the command is already registered, skip auto-registration.
         """
         for local_slot in range(SLOTS_PER_ACE):
             global_tool = get_tool_offset(instance_num) + local_slot
-            macro_name = f"T{global_tool}"
-
-            # Check if user has defined this macro (e.g., for Spoolman support)
-            existing_macro = self.printer.lookup_object(f"gcode_macro {macro_name}", None)
-            if existing_macro is not None:
-                # User defined their own macro - skip auto-registration
-                continue
-
-            def make_tool_macro(tool_idx):
-                def tool_macro(gcmd):
-                    # Delegate to command handler
-                    commands.cmd_ACE_CHANGE_TOOL(self, gcmd, tool_idx)
-
-                return tool_macro
-
-            desc = f"Select tool {global_tool} " f"(ACE instance {instance_num})"
-            self.gcode.register_command(macro_name, make_tool_macro(global_tool), desc=desc)
+            desc = f"Select tool {global_tool} (ACE instance {instance_num})"
+            self.register_tool_command(global_tool, desc=desc)
 
     # ========== Status and Reporting ==========
 

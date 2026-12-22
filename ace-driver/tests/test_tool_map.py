@@ -21,6 +21,7 @@ import ace.commands as cmd_mod
 
 def _manager(print_state="standby"):
     printer, mgr = make_manager(print_state=print_state)
+    printer.send_event("klippy:connect")
     open_fake_port(mgr.instances[0].serial_mgr)
     return printer, mgr
 
@@ -423,6 +424,151 @@ class AutoToolMapUploadAndPrintTests(unittest.TestCase):
         finally:
             server.shutdown()
             server.server_close()
+
+
+class FileToolRegistrationTests(unittest.TestCase):
+    """G2 (B4): T0..T15 file tool commands, >15 dynamic registration, duplicate safety, unmapped error."""
+
+    def test_single_ace_registers_t0_through_t15_and_routes_mapped_t5(self):
+        printer, mgr = _manager(print_state="printing")
+        for n in range(16):
+            self.assertIn(f"T{n}", printer.gcode.commands)
+
+        cmd_mod.cmd_ACE_SET_TOOL_MAP(FakeGcmd(printer.gcode, {"MAP": "5:2"}))
+        calls = []
+        mgr.perform_tool_change = lambda cur, tgt, *a, **k: calls.append(tgt) or "ok"
+        printer.gcode.commands["T5"](FakeGcmd(printer.gcode, {}))
+        self.assertEqual(calls, [2])
+        self.assertTrue(any("T5 -> T2" in m for m in printer.gcode.info))
+
+    def test_set_tool_map_registers_file_tools_above_15_on_demand(self):
+        printer, mgr = _manager(print_state="printing")
+        self.assertNotIn("T16", printer.gcode.commands)
+        self.assertNotIn("T25", printer.gcode.commands)
+
+        cmd_mod.cmd_ACE_SET_TOOL_MAP(FakeGcmd(printer.gcode, {"MAP": "16:0,25:3"}))
+        self.assertIn("T16", printer.gcode.commands)
+        self.assertIn("T25", printer.gcode.commands)
+
+        calls = []
+        mgr.perform_tool_change = lambda cur, tgt, *a, **k: calls.append(tgt) or "ok"
+        printer.gcode.commands["T25"](FakeGcmd(printer.gcode, {}))
+        self.assertEqual(calls, [3])
+
+    def test_user_gcode_macro_is_skipped_on_startup_and_on_tool_map(self):
+        import ace.config as ace_config_mod
+        from ace.manager import AceManager
+        from tests._fakes import FakeConfig, FakePrinter
+
+        ace_config_mod.ACE_INSTANCES.clear()
+        ace_config_mod.INSTANCE_MANAGERS.clear()
+        printer = FakePrinter()
+        printer.add_object("gcode_macro T5", object())
+        printer.add_object("gcode_macro T20", object())
+        mgr = AceManager(FakeConfig(printer, {"moonraker_lane_sync_enabled": False}))
+        mgr.is_ace_absent = lambda: False
+        # a user macro from a config section loaded AFTER [ace] is only visible at connect
+        printer.add_object("gcode_macro T7", object())
+        printer.send_event("klippy:connect")
+
+        self.assertNotIn("T5", printer.gcode.commands)
+        self.assertNotIn("T7", printer.gcode.commands)
+        self.assertIn("T4", printer.gcode.commands)
+        self.assertIn("T6", printer.gcode.commands)
+
+        cmd_mod.cmd_ACE_SET_TOOL_MAP(FakeGcmd(printer.gcode, {"MAP": "5:1,20:2,21:3"}))
+        self.assertNotIn("T5", printer.gcode.commands)
+        self.assertNotIn("T20", printer.gcode.commands)
+        self.assertIn("T21", printer.gcode.commands)
+
+    def test_no_duplicate_registration_for_multi_ace_or_repeated_map(self):
+        import ace.config as ace_config_mod
+        from ace.manager import AceManager
+        from tests._fakes import FakeConfig, FakePrinter
+
+        ace_config_mod.ACE_INSTANCES.clear()
+        ace_config_mod.INSTANCE_MANAGERS.clear()
+        printer = FakePrinter()
+        registered = []
+        orig_register = printer.gcode.register_command
+
+        def strict_register(name, handler, desc=None):
+            if name in printer.gcode.commands:
+                raise RuntimeError(f"gcode command {name} already registered")
+            registered.append(name)
+            return orig_register(name, handler, desc=desc)
+
+        printer.gcode.register_command = strict_register
+        # Pre-register T9 in Klipper's ready_gcode_handlers dict to verify we skip existing Klipper commands too
+        printer.gcode.ready_gcode_handlers = {"T9": lambda gcmd: None}
+
+        mgr = AceManager(FakeConfig(printer, {"ace_count": 2, "moonraker_lane_sync_enabled": False}))
+        mgr.is_ace_absent = lambda: False
+        printer.send_event("klippy:connect")
+        self.assertNotIn("T9", registered)
+        self.assertEqual(len(registered), len(set(registered)))
+
+        # Re-running register_tool_macros (e.g. second ACE) and repeated ACE_SET_TOOL_MAP must not double-register
+        mgr.register_tool_macros(0)
+        mgr.register_tool_macros(1)
+        mgr.register_file_tool_macros()
+        cmd_mod.cmd_ACE_SET_TOOL_MAP(FakeGcmd(printer.gcode, {"MAP": "5:0,20:1"}))
+        cmd_mod.cmd_ACE_SET_TOOL_MAP(FakeGcmd(printer.gcode, {"MAP": "5:2,20:3,22:0"}))
+        self.assertIn("T20", printer.gcode.commands)
+        self.assertIn("T22", printer.gcode.commands)
+        self.assertEqual(len(registered), len(set(registered)))
+
+    def test_unmapped_out_of_range_tool_fails_cleanly_at_startup_without_homing_or_unload(self):
+        printer, mgr = _manager(print_state="printing")
+        ace_state = type("FakeMacro", (), {"variables": {"startup_toolchange": 1}})()
+        printer.add_object("gcode_macro _ACE_STATE", ace_state)
+        mgr.state.set("ace_current_index", 1)
+        mgr.state.set("ace_filament_pos", "nozzle")
+        tc_calls = []
+        mgr.perform_tool_change = lambda cur, tgt, *a, **k: tc_calls.append((cur, tgt)) or "ok"
+
+        with self.assertRaises(Exception) as ctx:
+            printer.gcode.commands["T5"](FakeGcmd(printer.gcode, {}))
+
+        self.assertTrue(getattr(ctx.exception, "ace_startup_abort", False))
+        self.assertIn("T5", str(ctx.exception))
+        self.assertIn("T0-T3", str(ctx.exception))
+        self.assertIn("ACE_SET_TOOL_MAP", str(ctx.exception))
+        self.assertEqual(tc_calls, [])
+        self.assertNotIn("G28", printer.gcode.scripts)
+        self.assertEqual(mgr.state.get("ace_current_index"), 1)
+        self.assertIn("M104 S0", printer.gcode.scripts)
+
+    def test_startup_abort_clears_the_pending_tool_map(self):
+        printer, mgr = _manager(print_state="printing")
+        ace_state = type("FakeMacro", (), {"variables": {"startup_toolchange": 1}})()
+        printer.add_object("gcode_macro _ACE_STATE", ace_state)
+        cmd_mod.cmd_ACE_SET_TOOL_MAP(FakeGcmd(printer.gcode, {"MAP": "0:2"}))
+        mgr.state.set("ace_current_index", -1)
+        mgr.state.set("ace_filament_pos", "bowden")
+
+        def boom(cur, tgt, *a, **k):
+            raise RuntimeError("feed failed")
+
+        mgr.perform_tool_change = boom
+        with self.assertRaises(Exception):
+            printer.gcode.commands["T0"](FakeGcmd(printer.gcode, {}))
+        self.assertEqual(mgr.get_tool_map(), {})
+
+    def test_unmapped_out_of_range_tool_midprint_pauses_without_corrupting_active_tool(self):
+        printer, mgr = _manager(print_state="printing")
+        mgr.state.set("ace_current_index", -1)
+        mgr.state.set("ace_filament_pos", "bowden")
+        tc_calls = []
+        mgr.perform_tool_change = lambda cur, tgt, *a, **k: tc_calls.append((cur, tgt)) or "ok"
+
+        printer.gcode.commands["T5"](FakeGcmd(printer.gcode, {}))
+
+        self.assertEqual(tc_calls, [])
+        self.assertEqual(mgr.state.get("ace_current_index"), -1)
+        self.assertIn("PAUSE", printer.gcode.scripts)
+        self.assertTrue(any("T5" in m and "T0-T3" in m for m in printer.gcode.raw), printer.gcode.raw)
+        self.assertTrue(any("Retry T5|T5" in s for s in printer.gcode.scripts), printer.gcode.scripts)
 
 
 if __name__ == "__main__":

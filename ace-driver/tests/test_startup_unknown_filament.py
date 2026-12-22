@@ -218,5 +218,306 @@ class UnknownFilamentTests(unittest.TestCase):
         self.assertEqual(tested, [0, 1, 2, 3])
 
 
+class ToolchangeLoadStartedErrorPathTests(unittest.TestCase):
+    """G1 (B1): cmd_ACE_CHANGE_TOOL error path must only mark target tool active if loading actually started."""
+
+    def _build(self, state="printing", startup=False):
+        cfg = {
+            "toolhead_extrusion_allowed": True,
+            "extruder_feeding_length": 45,
+            "extruder_feeding_speed": 4,
+            "toolhead_full_purge_length": 60,
+            "default_color_change_purge_length": 50,
+            "default_color_change_purge_speed": 300,
+        }
+        self.printer, self.manager = make_manager(cfg, print_state=state)
+        self.ace = self.manager.instances[0]
+        self.gcode = self.printer.gcode
+        open_fake_port(self.ace.serial_mgr)
+        self.printer.add_object("toolhead", FakeToolhead())
+        self.printer.add_object("gcode_move", FakeGcodeMove())
+        if startup:
+            ace_state = type("FakeMacro", (), {"variables": {"startup_toolchange": 1}})()
+            self.printer.add_object("gcode_macro _ACE_STATE", ace_state)
+        self.manager.check_and_wait_for_spool_ready = lambda tool, **kw: True
+        self.manager.sensors = {}
+        self.ace.wait_ready = lambda: None
+        for slot in range(4):
+            self.ace.inventory[slot]["status"] = "ready"
+        self.ace._feed_assist_index = -1
+        self.manager.has_rdm_sensor = lambda: False
+        self.manager._ensure_hot_for_recovery_unload = lambda cur, tgt: None
+        self.sensor = True
+        self.manager.get_switch_state = lambda name: self.sensor and name == ace_config.SENSOR_TOOLHEAD
+        self.manager.is_filament_path_free = lambda: not self.sensor
+        self.manager.is_filament_path_free_instant = lambda: not self.sensor
+        self.feed_calls = []
+
+        def fake_feed(tool, **kw):
+            self.feed_calls.append(tool)
+            return 60.0
+
+        self.ace._feed_filament_into_toolhead = fake_feed
+
+    def test_startup_unknown_filament_unload_failure_marks_minus_one_not_target(self):
+        self._build(state="printing", startup=True)
+        self.manager.state.set("ace_current_index", -1)
+        self.manager.state.set("ace_filament_pos", ace_config.FILAMENT_STATE_BOWDEN)
+        self.manager.smart_unload = lambda *a, **k: False
+
+        with self.assertRaises(Exception) as ctx:
+            commands.cmd_ACE_CHANGE_TOOL(self.manager, FakeGcmd(self.gcode, {}), 2)
+
+        self.assertTrue(getattr(ctx.exception, "ace_startup_abort", False))
+        self.assertEqual(self.feed_calls, [])
+        self.assertFalse(self.manager._toolchange_load_started)
+        self.assertEqual(self.manager.state.get("ace_current_index"), -1)
+        self.assertIn("SET_GCODE_VARIABLE MACRO=_ACE_STATE VARIABLE=active VALUE=-1", self.gcode.scripts)
+        self.assertNotIn("SET_GCODE_VARIABLE MACRO=_ACE_STATE VARIABLE=active VALUE=2", self.gcode.scripts)
+
+        # Next startup attempt for T2 must NOT treat T2 as already loaded: it must hit unknown-filament unload again.
+        unload_calls = []
+        self.manager.smart_unload = lambda *a, **k: unload_calls.append(k) or False
+        with self.assertRaises(Exception):
+            commands.cmd_ACE_CHANGE_TOOL(self.manager, FakeGcmd(self.gcode, {}), 2)
+        self.assertEqual(len(unload_calls), 1)
+        self.assertEqual(self.feed_calls, [])
+        self.assertEqual(self.manager.state.get("ace_current_index"), -1)
+
+    def test_idle_plausibility_mismatch_unload_failure_marks_minus_one(self):
+        self._build(state="standby", startup=False)
+        self.manager.state.set("ace_current_index", 1)
+        self.manager.state.set("ace_filament_pos", ace_config.FILAMENT_STATE_BOWDEN)
+        self.manager.smart_unload = lambda *a, **k: False
+
+        with self.assertRaises(Exception):
+            commands.cmd_ACE_CHANGE_TOOL(self.manager, FakeGcmd(self.gcode, {}), 2)
+
+        self.assertEqual(self.feed_calls, [])
+        self.assertEqual(self.manager.state.get("ace_current_index"), -1)
+        self.assertIn("SET_GCODE_VARIABLE MACRO=_ACE_STATE VARIABLE=active VALUE=-1", self.gcode.scripts)
+
+    def test_startup_failure_after_load_started_with_sensor_blocked_marks_target(self):
+        self._build(state="printing", startup=True)
+        self.sensor = False
+        self.manager.state.set("ace_current_index", -1)
+        self.manager.state.set("ace_filament_pos", ace_config.FILAMENT_STATE_BOWDEN)
+
+        def fail_mid_feed(tool, **kw):
+            self.feed_calls.append(tool)
+            self.sensor = True  # filament jammed in path during target load
+            raise RuntimeError("feed jammed")
+
+        self.ace._feed_filament_into_toolhead = fail_mid_feed
+
+        with self.assertRaises(Exception):
+            commands.cmd_ACE_CHANGE_TOOL(self.manager, FakeGcmd(self.gcode, {}), 2)
+
+        self.assertEqual(self.feed_calls, [2])
+        self.assertTrue(self.manager._toolchange_load_started)
+        self.assertEqual(self.manager.state.get("ace_current_index"), 2)
+        self.assertIn("SET_GCODE_VARIABLE MACRO=_ACE_STATE VARIABLE=active VALUE=2", self.gcode.scripts)
+
+    def test_startup_failure_after_load_started_with_sensor_clear_marks_minus_one(self):
+        self._build(state="printing", startup=True)
+        self.sensor = False
+        self.manager.state.set("ace_current_index", -1)
+        self.manager.state.set("ace_filament_pos", ace_config.FILAMENT_STATE_BOWDEN)
+
+        def fail_clear_feed(tool, **kw):
+            self.feed_calls.append(tool)
+            raise RuntimeError("sensor never triggered")
+
+        self.ace._feed_filament_into_toolhead = fail_clear_feed
+
+        with self.assertRaises(Exception):
+            commands.cmd_ACE_CHANGE_TOOL(self.manager, FakeGcmd(self.gcode, {}), 2)
+
+        self.assertEqual(self.feed_calls, [2])
+        self.assertTrue(self.manager._toolchange_load_started)
+        self.assertEqual(self.manager.state.get("ace_current_index"), -1)
+
+    def test_midprint_failure_before_load_started_marks_minus_one_and_keeps_retry(self):
+        self._build(state="printing", startup=False)
+        self.manager.state.set("ace_current_index", -1)
+        self.manager.state.set("ace_filament_pos", ace_config.FILAMENT_STATE_BOWDEN)
+        self.manager.smart_unload = lambda *a, **k: False
+
+        commands.cmd_ACE_CHANGE_TOOL(self.manager, FakeGcmd(self.gcode, {}), 2)
+
+        self.assertEqual(self.feed_calls, [])
+        self.assertFalse(self.manager._toolchange_load_started)
+        self.assertEqual(self.manager.state.get("ace_current_index"), -1)
+        self.assertIn("SET_GCODE_VARIABLE MACRO=_ACE_STATE VARIABLE=active VALUE=-1", self.gcode.scripts)
+        self.assertIn("PAUSE", self.gcode.scripts)
+        self.assertTrue(any("Retry T2|T2" in s for s in self.gcode.scripts), self.gcode.scripts)
+
+    def test_midprint_failure_after_load_started_preserves_target_for_retry(self):
+        self._build(state="printing", startup=False)
+        self.manager.state.set("ace_current_index", 0)
+        self.manager.state.set("ace_filament_pos", ace_config.FILAMENT_STATE_NOZZLE)
+
+        def unload_ok(*a, **k):
+            self.sensor = False
+            self.manager.state.set("ace_filament_pos", ace_config.FILAMENT_STATE_BOWDEN)
+            return True
+
+        def fail_load(tool, **kw):
+            self.feed_calls.append(tool)
+            raise RuntimeError("feed timeout")
+
+        self.manager.smart_unload = unload_ok
+        self.ace._feed_filament_into_toolhead = fail_load
+
+        commands.cmd_ACE_CHANGE_TOOL(self.manager, FakeGcmd(self.gcode, {}), 2)
+
+        self.assertEqual(self.feed_calls, [2])
+        self.assertTrue(self.manager._toolchange_load_started)
+        self.assertEqual(self.manager.state.get("ace_current_index"), 2)
+        self.assertIn("SET_GCODE_VARIABLE MACRO=_ACE_STATE VARIABLE=active VALUE=2", self.gcode.scripts)
+        self.assertIn("PAUSE", self.gcode.scripts)
+        self.assertTrue(any("Retry T2|T2" in s for s in self.gcode.scripts), self.gcode.scripts)
+
+    def test_midprint_empty_spool_after_clean_unload_keeps_target_for_resume(self):
+        # previous tool unloaded, path empty, target spool empty: RESUME must reload the target
+        self._build(state="printing", startup=False)
+        self.manager.state.set("ace_current_index", 0)
+        self.manager.state.set("ace_filament_pos", ace_config.FILAMENT_STATE_NOZZLE)
+
+        def unload_ok(*a, **k):
+            self.sensor = False
+            self.manager.state.set("ace_filament_pos", ace_config.FILAMENT_STATE_BOWDEN)
+            return True
+
+        def empty_spool(tool, **kw):
+            raise RuntimeError("Load the spool, then Retry")
+
+        self.manager.smart_unload = unload_ok
+        self.manager.check_and_wait_for_spool_ready = empty_spool
+
+        commands.cmd_ACE_CHANGE_TOOL(self.manager, FakeGcmd(self.gcode, {}), 2)
+
+        self.assertEqual(self.feed_calls, [])
+        self.assertFalse(self.manager._toolchange_load_started)
+        # nothing is physically loaded (CANCEL must not unwind a parked slot) ...
+        self.assertEqual(self.manager.state.get("ace_current_index"), -1)
+        # ... but RESUME reloads the target
+        self.assertIn("SET_GCODE_VARIABLE MACRO=_ACE_STATE VARIABLE=active VALUE=2", self.gcode.scripts)
+        self.assertIn("PAUSE", self.gcode.scripts)
+
+    def test_midprint_unknown_filament_only_pulled_from_nozzle_marks_minus_one_everywhere(self):
+        # no path sensor: the nozzle sensor clears but left-over filament may sit in the tube
+        self._build(state="printing", startup=False)
+        self.manager.state.set("ace_current_index", -1)
+        self.manager.state.set("ace_filament_pos", ace_config.FILAMENT_STATE_NOZZLE)
+
+        def unload_nozzle_only(*a, **k):
+            self.assertTrue(k.get("safe_unknown"))
+            self.sensor = False
+            self.manager.state.set("ace_filament_pos", ace_config.FILAMENT_STATE_BOWDEN)
+            return True
+
+        self.manager.smart_unload = unload_nozzle_only
+
+        commands.cmd_ACE_CHANGE_TOOL(self.manager, FakeGcmd(self.gcode, {}), 2)
+
+        self.assertEqual(self.feed_calls, [])
+        self.assertTrue(self.manager._toolchange_unknown_unverified)
+        self.assertEqual(self.manager.state.get("ace_current_index"), -1)
+        self.assertIn("SET_GCODE_VARIABLE MACRO=_ACE_STATE VARIABLE=active VALUE=-1", self.gcode.scripts)
+        self.assertIn("PAUSE", self.gcode.scripts)
+
+    def test_failure_while_paused_raises_so_resume_stops(self):
+        self._build(state="paused", startup=False)
+        self.manager.state.set("ace_current_index", -1)
+        self.manager.state.set("ace_filament_pos", ace_config.FILAMENT_STATE_BOWDEN)
+        self.sensor = False
+
+        def empty_spool(tool, **kw):
+            raise RuntimeError("Load the spool, then Retry")
+
+        self.manager.check_and_wait_for_spool_ready = empty_spool
+
+        with self.assertRaises(Exception) as ctx:
+            commands.cmd_ACE_CHANGE_TOOL(self.manager, FakeGcmd(self.gcode, {}), 2)
+        self.assertTrue(getattr(ctx.exception, "ace_resume_abort", False))
+        self.assertTrue(any("Retry T2|T2" in s for s in self.gcode.scripts), self.gcode.scripts)
+        self.assertNotIn("M104 S0", self.gcode.scripts)
+        # RESUME had dropped the pause protections: they come back
+        self.assertIn("SET_IDLE_TIMEOUT TIMEOUT=43200", self.gcode.scripts)
+
+    def test_raw_failure_retry_button_keeps_the_physical_tool(self):
+        self._build(state="paused", startup=False)
+        self.manager.state.set("ace_current_index", -1)
+        self.manager.state.set("ace_filament_pos", ace_config.FILAMENT_STATE_BOWDEN)
+        self.sensor = False
+        self.manager.set_tool_map({0: 2, 2: 0})
+        pause_macro = type("FakeMacro", (), {"variables": {"nozzle_timeout_seconds": 600}})()
+        self.printer.add_object("gcode_macro PAUSE", pause_macro)
+
+        def empty_spool(tool, **kw):
+            raise RuntimeError("Load the spool, then Retry")
+
+        self.manager.check_and_wait_for_spool_ready = empty_spool
+
+        with self.assertRaises(Exception):
+            commands.cmd_ACE_CHANGE_TOOL(self.manager, FakeGcmd(self.gcode, {"RAW": 1}), 2)
+        self.assertTrue(any("Retry T2|ACE_CHANGE_TOOL TOOL=2 RAW=1|primary" in s for s in self.gcode.scripts),
+                        self.gcode.scripts)
+        self.assertFalse(any("Retry T2|T2|" in s for s in self.gcode.scripts), self.gcode.scripts)
+        self.assertIn("UPDATE_DELAYED_GCODE ID=PAUSE_NOZZLE_TIMEOUT DURATION=600", self.gcode.scripts)
+
+    def test_change_tool_wrapper_reraises_resume_abort(self):
+        err = Exception("x")
+        err.ace_resume_abort = True
+        orig = commands.cmd_ACE_CHANGE_TOOL
+        commands.cmd_ACE_CHANGE_TOOL = lambda *a, **k: (_ for _ in ()).throw(err)
+        try:
+            self._build(state="paused", startup=False)
+            with self.assertRaises(Exception) as ctx:
+                commands.cmd_ACE_CHANGE_TOOL_WRAPPER(FakeGcmd(self.gcode, {"TOOL": 2}))
+            self.assertIs(ctx.exception, err)
+        finally:
+            commands.cmd_ACE_CHANGE_TOOL = orig
+
+    def test_startup_failure_after_load_reached_toolhead_marks_target_not_previous(self):
+        self._build(state="printing", startup=True)
+        self.manager.state.set("ace_current_index", 0)
+        self.manager.state.set("ace_filament_pos", ace_config.FILAMENT_STATE_NOZZLE)
+
+        def unload_ok(*a, **k):
+            self.sensor = False
+            self.manager.state.set("ace_filament_pos", ace_config.FILAMENT_STATE_BOWDEN)
+            return True
+
+        def fail_after_toolhead(tool, **kw):
+            self.feed_calls.append(tool)
+            self.sensor = True
+            self.manager.state.set("ace_filament_pos", ace_config.FILAMENT_STATE_TOOLHEAD)
+            raise RuntimeError("extruder move failed")
+
+        self.manager.smart_unload = unload_ok
+        self.ace._feed_filament_into_toolhead = fail_after_toolhead
+
+        with self.assertRaises(Exception):
+            commands.cmd_ACE_CHANGE_TOOL(self.manager, FakeGcmd(self.gcode, {}), 2)
+
+        self.assertTrue(self.manager._toolchange_load_started)
+        self.assertEqual(self.manager.state.get("ace_current_index"), 2)
+
+    def test_idle_unknown_tool_does_not_switch_heaters_off(self):
+        self._build(state="standby", startup=False)
+        self.manager.state.set("ace_current_index", 1)
+        self.manager.state.set("ace_filament_pos", ace_config.FILAMENT_STATE_NOZZLE)
+
+        with self.assertRaises(Exception) as ctx:
+            commands.cmd_ACE_CHANGE_TOOL(self.manager, FakeGcmd(self.gcode, {}), 9)
+
+        self.assertIn("T9", str(ctx.exception))
+        self.assertEqual(self.manager.state.get("ace_current_index"), 1)
+        for cmd in ("M104 S0", "M140 S0", "G28", "PAUSE"):
+            self.assertNotIn(cmd, self.gcode.scripts)
+
+
 if __name__ == "__main__":
     unittest.main()

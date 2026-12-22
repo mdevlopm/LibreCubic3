@@ -486,7 +486,7 @@ version() {
             return 0
         fi
     fi
-    printf '0.3.10\n'
+    printf '0.3.11\n'
 }
 
 case "${1:-}" in
