@@ -382,7 +382,9 @@ def _frame_view(app):
     strokes = int(res.get("strokes") or 0)
     changes = int(res.get("pen_changes") or 0)
     name = _fit_name(os.path.basename(app.plot_src_path or app.plot_dst_rel or ""), "med", 190)
-    place_txt = app.tr("Ortala") if app.plot_placement == "center" else app.tr("Dosyadaki yer")
+    kept = app.plot_placement != "center"
+    moved = kept and res.get("placed") == "center"
+    place_txt = app.tr("Dosyadaki yer") if kept and not moved else app.tr("Ortala")
     info_rows = [
         _step_header(app, 6, "Çerçeve"),
         Row(22, [Label(name, size="med")]),

@@ -1124,6 +1124,7 @@ STRINGS = {
     'Tabla ölçülüyor': 'Bett wird vermessen',
     'Isıtıcılar kapalı. Eksenler sıfırlanır, 5x5 tabla haritası alınır.': 'Heizung aus. Achsen fahren heim, 5x5 Bett-Mesh wird gemessen.',
     'Kâğıt sağ ön köşeye yaslı sayılacak': 'Papier gilt als an der vorderen rechten Ecke',
+    'Dosyadaki yer alanın dışında, ortalandı': 'Position der Datei liegt außerhalb, zentriert',
     'Yazılabilir alan': 'Schreibfläche',
     'Yazı alanı': 'Schreibfläche',
     'Sağ ön köşe': 'Vorn rechts',

@@ -973,10 +973,10 @@ class PlotterAuditFixTests(PlotterTestCase):
 
         old = start({"plot_offset_x": 0.0, "plot_offset_y": 0.0, "plot_offset_measured": False})
         self.assertEqual((old.plot_offset_x, old.plot_offset_y), (48.0, -56.0))
-        self.assertEqual(tuple(old.plot_area()), (48.0, 8.0, 242.0, 196.0), "an automatic place stays off the cutter lever")
+        self.assertEqual(tuple(old.plot_area()), (41.0, 8.0, 242.0, 196.0))
         own = start({"plot_offset_x": 51.5, "plot_offset_y": -58.0, "plot_offset_measured": True})
         self.assertEqual((own.plot_offset_x, own.plot_offset_y), (51.5, -58.0))
-        self.assertEqual(tuple(own.plot_area()), (51.5, 0.0, 250.0, 202.0))
+        self.assertEqual(tuple(own.plot_area()), (36.5, 0.0, 250.0, 202.0))
         own.plot_placement = "keep"
         self.assertEqual(tuple(own.plot_area()), (36.5, 0.0, 250.0, 202.0))
         zero = start({"plot_offset_x": 0.0, "plot_offset_y": 0.0, "plot_offset_measured": True})
@@ -1878,6 +1878,40 @@ class PlotterAreaTests(PlotterTestCase):
         self.printer.gcodes.clear()
         self.assertTrue(app.press("Çerçeveyi göster"))
         self.assertRegex(self.printer.gcodes[0], r"^OK_PLOT_FRAME X1=\S+ Y1=\S+ X2=\S+ Y2=\S+ X3=\S+ Y3=\S+ X4=\S+ Y4=\S+$")
+
+    def test_shown_area_is_used_whatever_the_placement_was(self):
+        """23 Dec: the placement was "in the file", so every file was refused after the area had been shown."""
+        app = self.at_area()
+        app.plot_placement = "keep"
+        self.show(app, [(57.0, 0.0), (250.0, 0.0), (250.0, 198.0), (57.0, 198.0)])
+        self.assertEqual(app.plot_placement, "center")
+        self.assertEqual(self.config(app)["plot_placement"], "center")
+
+        app.plot_placement = "keep"  # as saved on that printer
+        app._plot_convert_cmd = None
+        for w, h, x, y in ((100, 120, 0, 0), (150, 165, 0, 0), (900, 700, -400, -300), (50, 50, 80, 60)):
+            with open(os.path.join(self.gcodes_dir, "logo.gcode"), "w", encoding="utf-8") as fh:
+                fh.write("G21\nG90\nG0 Z5\nG0 X%d Y%d\nG1 Z-1\nG1 X%d Y%d\nG0 Z5\n" % (x, y, x + w, y + h))
+            app.plot_step = "file"
+            app.refresh_files()
+            self.assertTrue(app.press("logo.gcode"))
+            self.assertEqual((app.plot_step, app.plot_error), ("frame", ""))
+            lo, hi = app.plot_result["min"], app.plot_result["max"]
+            self.assertTrue(57 <= lo[0] and 0 <= lo[1] and hi[0] <= 250 and hi[1] <= 198, (lo, hi))
+            self.assertEqual(app.plot_result["placed"], "keep" if x == 80 else "center")
+        self.assertEqual(lo, [80.0, 60.0])
+
+    def test_offset_typed_after_the_area_never_refuses_files(self):
+        app = self.at_area()
+        self.show(app, [(57, 0), (250, 0), (250, 200), (57, 200)])
+        for x, y in ((90.0, -90.0), (-90.0, 90.0), (60.0, 0.0)):
+            app.plot_offset_x, app.plot_offset_y = x, y
+            rect, area = app.plot_area_rect(), app.plot_area()
+            self.assertIsNotNone(rect)
+            self.assertGreaterEqual(rect[0] - rect[2] / 2, area[0] - 1e-6)
+            self.assertLessEqual(rect[0] + rect[2] / 2, area[2] + 1e-6)
+            self.assertGreaterEqual(rect[1] - rect[3] / 2, area[1] - 1e-6)
+            self.assertLessEqual(rect[1] + rect[3] / 2, area[3] + 1e-6)
 
     def test_new_offset_keeps_the_nozzle_corners(self):
         app = self.at_area()

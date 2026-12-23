@@ -685,11 +685,27 @@ def _run_pass(src, emitter=None, forced_z_thresh=None):
     }
 
 
+def _inside(bbox, area, rect):
+    """Is the drawing, where the file has it, inside the reach of the pen and the shown area?"""
+    if bbox.min_x < area[0] or bbox.min_y < area[1] or bbox.max_x > area[2] or bbox.max_y > area[3]:
+        return False
+    if rect is None:
+        return True
+    cx, cy, w, h, deg = rect
+    c, s = math.cos(math.radians(deg)), math.sin(math.radians(deg))
+    return all(
+        abs((x - cx) * c + (y - cy) * s) <= 0.5 * w + 0.01 and abs((y - cy) * c - (x - cx) * s) <= 0.5 * h + 0.01
+        for x in (bbox.min_x, bbox.max_x) for y in (bbox.min_y, bbox.max_y)
+    )
+
+
 def convert(src, dst, settings, area, rect=None):
     """Convert source G-code into plotter G-code at dst and return job metadata.
 
-    area is what the pen can reach. With placement "center" the drawing goes to the middle of rect (see
-    rect_from_points), or of a sheet at the right edge of area, and is made smaller when it does not fit.
+    area is what the pen can reach, rect (see rect_from_points) the writable area shown by the user. A drawing goes
+    to the middle of rect, or of a sheet at the right edge of area, and is made smaller when it does not fit. With
+    any placement but "center" it stays where the file has it, as long as that is inside; it is never refused for
+    its place or size. The result says in "placed" which of the two happened.
     """
     cfg = dict(DEFAULTS)
     if settings:
@@ -750,9 +766,14 @@ def convert(src, dst, settings, area, rect=None):
     if max_w <= 0.0 or max_h <= 0.0:
         raise PlotError("too_big", size_info)
     scale, angle = 1.0, 0.0
+    if placement != "center" and not _inside(bbox, (ax0, ay0, ax1, ay1), rect):
+        placement = "center"
     if placement == "center":
         if rect is not None:
             mid_x, mid_y, max_w, max_h, angle = rect
+        elif ax1 - lever_x >= width:  # the automatic place stays off the cutter lever when there is room beside it
+            ax0 = max(ax0, lever_x)
+            max_w = ax1 - ax0
         scale = min([1.0] + [room / size for room, size in ((max_w, width), (max_h, height)) if size > room])
         if scale <= 0.0:
             raise PlotError("too_big", size_info)
@@ -763,11 +784,7 @@ def convert(src, dst, settings, area, rect=None):
         sx, sy = 0.5 * (bbox.min_x + bbox.max_x), 0.5 * (bbox.min_y + bbox.max_y)
         xf = (a, b, mid_x - (a * sx - b * sy), mid_y - (b * sx + a * sy))
     else:
-        if (
-            bbox.min_x < ax0 - 1e-6 or bbox.max_x > ax1 + 1e-6
-            or bbox.min_y < ay0 - 1e-6 or bbox.max_y > ay1 + 1e-6
-        ):
-            raise PlotError("too_big", size_info)
+        placement = "keep"
         xf = (1.0, 0.0, 0.0, 0.0)
     corners = [
         (xf[0] * x - xf[1] * y + xf[2], xf[1] * x + xf[0] * y + xf[3])
@@ -794,6 +811,7 @@ def convert(src, dst, settings, area, rect=None):
                 lever_x,
             )
             result = _run_pass(src, emitter=emitter)
+            result["placed"] = placement
             result["scale"] = round(scale, 4)
             result["angle"] = round(angle, 3)
             result["corners"] = [[round(x, 3), round(y, 3)] for x, y in corners]

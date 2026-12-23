@@ -551,12 +551,9 @@ class TestPlotConvert(unittest.TestCase):
         self.assertAlmostEqual(res_c["width"], 40.0, places=2)
         self.assertAlmostEqual(res_c["height"], 30.0, places=2)
 
-        # Same file in file/origin placement fails because X=-10 < 5
-        err = self._assert_error(gcode, "too_big", {"placement": "file"})
-        self.assertAlmostEqual(err.info["width"], 40.0, places=1)
-        self.assertAlmostEqual(err.info["height"], 30.0, places=1)
-        self.assertAlmostEqual(err.info["max_width"], 240.0, places=1)
-        self.assertAlmostEqual(err.info["max_height"], 240.0, places=1)
+        # Its place in the file is outside of the area (X=-10 < 5): centred, not refused
+        res_f, _, _ = self._run(gcode, {"placement": "file"})
+        self.assertEqual((res_f["min"], res_f["max"], res_f["placed"]), (res_c["min"], res_c["max"], "center"))
 
     def test_rect_from_shown_corners(self):
         def turned(points, deg, tx, ty):
@@ -620,11 +617,8 @@ class TestPlotConvert(unittest.TestCase):
         res, _, _ = self._run(gcode)  # "center" makes it smaller
         self.assertAlmostEqual(res["scale"], 240.0 / 260.0, places=3)
         self.assertEqual((res["min"], res["max"]), ([5.0, 78.846], [245.0, 171.154]))
-        err = self._assert_error(gcode, "too_big", {"placement": "file"})
-        self.assertAlmostEqual(err.info["width"], 260.0, places=1)
-        self.assertAlmostEqual(err.info["height"], 100.0, places=1)
-        self.assertAlmostEqual(err.info["max_width"], 240.0, places=1)
-        self.assertAlmostEqual(err.info["max_height"], 240.0, places=1)
+        res_f, _, _ = self._run(gcode, {"placement": "file"})
+        self.assertEqual((res_f["min"], res_f["max"], res_f["scale"]), (res["min"], res["max"], res["scale"]))
 
     def test_print_file_rejections_and_zero_temp_allowed(self):
         # Zero heating commands must NOT reject and must NOT clobber S300

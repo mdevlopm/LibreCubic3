@@ -1101,6 +1101,7 @@ STRINGS = {
     'Tabla ölçülüyor': 'Tabla ölçülüyor',
     'Isıtıcılar kapalı. Eksenler sıfırlanır, 5x5 tabla haritası alınır.': 'Isıtıcılar kapalı. Eksenler sıfırlanır, 5x5 tabla haritası alınır.',
     'Kâğıt sağ ön köşeye yaslı sayılacak': 'Kâğıt sağ ön köşeye yaslı sayılacak',
+    'Dosyadaki yer alanın dışında, ortalandı': 'Dosyadaki yer alanın dışında, ortalandı',
     'Yazılabilir alan': 'Yazılabilir alan',
     'Yazı alanı': 'Yazı alanı',
     'Sağ ön köşe': 'Sağ ön köşe',

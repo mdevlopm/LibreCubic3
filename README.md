@@ -127,7 +127,7 @@ You need the `kobra-screen` UI, a pen holder ([3D models](hardware/kobra3-toolhe
 3. Fix the paper (the first time it must cover the middle of the bed) and fasten the pen, tip lower than the nozzle.
 4. Lower the pen until it touches the paper.
 5. **Writable area, asked once:** move the pen to the four corners with the arrows and tap **This corner**. The printer goes to the likely place of the next corner by itself. The area is remembered; change it in the plotter settings. **Skip** means: the paper lies against the front right corner of the bed.
-6. Choose the file. The drawing is centred in the area, turned if the paper lies at an angle, and made smaller (never larger) if it does not fit.
+6. Choose the file. The drawing is centred in the area, turned if the paper lies at an angle, and made smaller (never larger) if it does not fit. With **Placement** on **Keep pos.**, a drawing stays where the file has it as long as that is inside the area; otherwise it is centred too.
 7. **Show frame** goes around the outline with the pen up, **Start drawing** draws. Pause, pen change and Z fine adjustment work while drawing.
 
 With the pen holder of this repository the pen reaches 217 × 204 mm (X 33–250, Y 0–204); about 5 cm at the rear of the bed stay out of reach.

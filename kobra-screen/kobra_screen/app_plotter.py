@@ -554,8 +554,10 @@ class _AppPlotterMixin:
         if self.plot_area_mode != "points":
             return None
         from . import plot_convert
+        # a pen offset changed later may move a corner off the table: cut the area there, never refuse the files
+        x0, y0, x1, y1 = self.plot_reach()
         return plot_convert.rect_from_points([
-            (min(plot_convert.BED_MAX[0], x + self.plot_offset_x), max(plot_convert.BED_MIN[1], y + self.plot_offset_y))
+            (min(x1, max(x0, x + self.plot_offset_x)), min(y1, max(y0, y + self.plot_offset_y)))
             for x, y in self.plot_area_points
         ])
 
@@ -696,6 +698,8 @@ class _AppPlotterMixin:
 
     def _plot_area_done(self, mode, points):
         with self._lock:
+            if [tuple(p) for p in points] != self.plot_area_points or mode != self.plot_area_mode:
+                self.plot_placement = "center"  # a new area is there to be used: "Dosyadaki yer" would ignore it
             self.plot_area_mode = mode
             self.plot_area_points = [tuple(p) for p in points]
             self.plot_area_wanted = False
@@ -904,12 +908,9 @@ class _AppPlotterMixin:
     def plot_area(self):
         x0, y0, x1, y1 = self.plot_reach()
         # corners shown with the pen itself are right even when its stored position is not
-        exact = self.plot_offset_measured or (self.plot_placement == "center" and self.plot_area_rect() is not None)
+        exact = self.plot_offset_measured or self.plot_area_rect() is not None
         m = 0.0 if exact else PLOT_UNMEASURED_MARGIN
-        x0 += m
-        if self.plot_placement == "center" and self.plot_area_rect() is None:
-            x0 = max(x0, self.plot_offset_x)  # an A4 sheet has room enough without pressing the cutter lever
-        return (x0, y0 + m, x1 - m, y1 - m)
+        return (x0 + m, y0 + m, x1 - m, y1 - m)
 
     def plot_settings_dict(self):
         return {
@@ -1035,7 +1036,7 @@ class _AppPlotterMixin:
         rect = self.plot_area_rect()
         rect = [round(v, 3) for v in rect] if rect else None
         key_src = json.dumps({
-            "src": str(path), "usb": bool(is_usb),
+            "src": str(path), "usb": bool(is_usb), "converter": 2,  # raise it when the same input gives another file
             "size": int(st.st_size), "mtime": round(float(st.st_mtime), 3),
             "settings": settings, "area": area, "rect": rect,
         }, sort_keys=True)
@@ -1079,6 +1080,8 @@ class _AppPlotterMixin:
                 self.dirty = True
             if error:
                 self.notify(error)
+            elif settings["placement"] != "center" and (result or {}).get("placed") == "center":
+                self.notify(self.tr("Dosyadaki yer alanın dışında, ortalandı"))
 
         def work():
             try:
