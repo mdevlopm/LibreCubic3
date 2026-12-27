@@ -66,6 +66,7 @@ ocmd = gcode_macro.GCodeMacro.cmd
 def mcmd(self, gcmd):
     STACK.append(self.alias)
     EV.append(dict(k='macro', t=round(VT[0], 3), n=self.alias, p=gcmd.get_raw_command_parameters(), m=list(STACK[-4:])))
+    if SIM and SIM.taps and SIM.taps[0][0] == self.alias: SIM.tap(SIM.taps.pop(0)[1])
     try: return ocmd(self, gcmd)
     finally: STACK.pop()
 gcode_macro.GCodeMacro.cmd = mcmd
@@ -100,6 +101,7 @@ class Sim:
         self.sens = printer.lookup_object('filament_switch_sensor filament_runout_nozzle')
         self.sens.runout_helper.note_filament_present(VT[0], JOB.get('filament', True))
         self._runout_pending = JOB.get('trigger_runout', None)
+        self.taps = []
         self.r.register_callback(self.go, VT[0] + 5.)
         # a G-code error must stop the print like on the printer, not end klippy (batch mode does that)
         for n in ('gcode', 'gcode_io'): printer.lookup_object(n).is_fileinput = False
@@ -114,6 +116,11 @@ class Sim:
             h.temperature_callback(self.r.monotonic() + .1, self.T[h])
         ev('T', et, pw=[round(h.last_pwm_value,2) for h in self.T], vm=round(self.ext.verify_mainthread_time,1), pt=round(self.p.lookup_object('toolhead').print_time,1), est=round(self.ext.mcu_pwm.get_mcu().estimated_print_time(et),1), e=round(self.T[self.ext], 1), et_=self.ext.target_temp, b=round(self.T[self.bedh], 1), bt_=self.bedh.target_temp)
         return et + .3
+    def tap(self, cmd):
+        # a screen button pressed 1 s after the macro began: Klipper runs the command when the macro is done
+        def run(et):
+            ev('tap', VT[0], cmd=cmd); self.p.lookup_object('gcode').run_script(cmd)
+        self.r.register_callback(run, VT[0] + 1.)
     def _wait_sd(self):
         vsd = self.p.lookup_object('virtual_sdcard'); st = self.p.lookup_object('print_stats')
         it = self.p.lookup_object('idle_timeout'); t_start = None; fired = False
@@ -145,6 +152,8 @@ class Sim:
                     ev('script', VT[0], s=l); self.r.pause(self.r.monotonic() + float(l.split()[1])); continue
                 if l.startswith('@FILAMENT '):
                     self.sens.runout_helper.note_filament_present(VT[0], l.endswith('1')); self.r.pause(self.r.monotonic() + 1.); continue
+                if l.startswith('@TAP '):           # @TAP <macro> <command>
+                    self.taps.append(l.split(' ', 2)[1:]); continue
                 if l == '@VARS':
                     ev('vars', VT[0], plot=dict(self.p.lookup_object('gcode_macro _OK_PLOT').variables)); continue
                 if l.startswith('@TRY '):
@@ -168,7 +177,7 @@ class Sim:
         pm = self.p.lookup_object('gcode_macro _OK_PLOT', None)
         ev('end', VT[0], ok=ok, abs=gm['absolute_coordinates'], absE=gm['absolute_extrude'], pos=list(gm['gcode_position']),
            fan=self.fan.last_fan_value, accel=th.max_accel, vmax=th.max_velocity, scv=th.square_corner_velocity, mcr=th.min_cruise_ratio,
-           tgt=self.ext.target_temp, btgt=self.bedh.target_temp, origin=list(gm['homing_origin']),
+           tgt=self.ext.target_temp, btgt=self.bedh.target_temp, origin=list(gm['homing_origin']), speed=gm['speed_factor'],
            filament=bool(self.sens.runout_helper.filament_present), homed=th.get_status(VT[0])['homed_axes'], idle=it.idle_timeout, mesh_tf=bm.tool_offset,
            plot=dict(pm.variables) if pm else None)
         self.p.request_exit('exit')

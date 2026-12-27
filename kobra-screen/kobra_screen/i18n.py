@@ -10,6 +10,8 @@ from . import touch_cal
 DEFAULT_LANG = "tr"
 _BUILTIN_LANGUAGES = (("tr", "Türkçe"),)
 _CACHE = None  # None or (languages_tuple, catalogs_dict)
+# What Klipper puts before the reason of a macro that refused, with the macro name the reason itself starts with.
+_MACRO_ERROR_RE = re.compile(r"^Error evaluating '[^']*': [\w.]*Error: (?:(?:\w+(?: reddedildi)?|[A-Z0-9_]+ refused): )?")
 
 
 def _discover_languages():
@@ -124,9 +126,10 @@ def tr_short(text, lang=DEFAULT_LANG):
 
 
 def tr_error(text, lang=DEFAULT_LANG):
-    """Translate known error messages and parameterized runtime error patterns."""
+    """Translate known error messages and parameterized runtime error patterns; of a refused macro only the reason."""
     if not text or not isinstance(text, str):
         return text
+    text = _MACRO_ERROR_RE.sub("", text).strip()
     code = normalize_lang(lang, default=DEFAULT_LANG)
     if code == DEFAULT_LANG:
         return text

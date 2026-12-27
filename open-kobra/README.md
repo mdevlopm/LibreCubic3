@@ -82,7 +82,7 @@ The Klipper config parser test needs a Klipper checkout and the vanilla-klipper 
    - A **second beep** means it finished.
    - **Three short beeps** mean a precondition or install error; see `aGVscF9zb3Nf/open-kobra-install.log` on the stick. Changes from that run are rolled back automatically.
 4. Remove the stick.
-5. **Reload Klipper:** if vanilla-klipper was running during installation, run **`FIRMWARE_RESTART`** in Mainsail/Fluidd or reboot the printer so the new extensions and `[include ...]` lines are loaded.
+5. **Restart the printer** after installing and after every update. Until then vanilla-klipper runs the old macros and the old `leviq3.py`; `FIRMWARE_RESTART` only reloads the macros and `[include ...]` lines, not `leviq3.py`. An `open_kobra_homing.cfg` you edited is not replaced; the new one is next to it as `open_kobra_homing.cfg.new`.
 
 > Each install run makes a dated backup under `/useremain/bak/open-kobra-<date>/`; the last 2 are kept. `ace-standalone/config.json`, `open_kobra_limits.cfg`, `*.config` (`kobra-screen.config`) and the app enable/disable markers are kept across reinstalls (and `*.config` also across uninstall). A clean install creates `kobra-screen.config` with English as the UI language.
 >
@@ -119,12 +119,13 @@ To enable one:
 
 All in `config/open_kobra_homing.cfg`; the screen calls them. Checked on the virtual printer with `sim/test_plot_sim.py` (`--mutate` removes each safety check and expects a failure).
 
-- `OK_PLOT_MODE ENABLE=0|1 [PEN=] [OFFSET_X=] [OFFSET_Y=] [LIFT=]`; the offset is pen tip minus nozzle.
-- `OK_PLOT_HOME`: cool to 50 °C, `G28`, cut filament in the head cold (`_OK_CUT_TIP_EXEC PULL=0`, the extruder does not move), bed mesh X15–247 Y3–235, applied at the pen tip at every height (`BED_MESH_OFFSET ... ZFADE=-1000`).
+- `OK_PLOT_MODE ENABLE=0|1 [PEN=] [OFFSET_X=] [OFFSET_Y=] [LIFT=] [FRONT=]`; the offset is pen tip minus nozzle. `FRONT` (0–70 mm): a shelf carries the paper in front of the bed; acceleration drops to 2000 mm/s², measuring the pen position is refused, a changed value clears the pen zero.
+- `OK_PLOT_HOME`: cool to 50 °C, `G28`, cut filament in the head cold (`_OK_CUT_TIP_EXEC PULL=0`, the extruder does not move), bed mesh X15–247 Y3–235, carried on in front of the bed with the slope of its first three rows (`LEVIQ_PLOT_MESH`), applied at the pen tip at every height (`BED_MESH_OFFSET ... ZFADE=-1000`).
 - `OK_PLOT_PEN FITTED=0|1`, `OK_PLOT_GOTO_ZERO [X= Y=]`, `OK_PLOT_JOG Z=`, `OK_PLOT_ZERO`: fit the pen and take its zero.
-- `OK_PLOT_HOVER X= Y= | DX= DY=` (nozzle coordinates): move the pen above the paper, stops at the end of its reach. `OK_PLOT_FRAME XMIN= YMIN= XMAX= YMAX=` or `X1= Y1= ... X4= Y4=`.
+- `OK_PLOT_HOVER X= Y= | DX= DY=` (nozzle coordinates): move the pen above the paper, stops at the axis limits. `OK_PLOT_FRAME XMIN= YMIN= XMAX= YMAX=` or `X1= Y1= ... X4= Y4=`.
 - `OK_PLOT_MARK`, `OK_PLOT_MEASURE_GOTO`, `OK_PLOT_MEASURE_DOWN`, `OK_PLOT_NUDGE X= Y=`, `OK_PLOT_MEASURE_SAVE`: draw a +, take the pen out, put the nozzle on the + and store the offset.
-- Left of the nozzle's X0 the head presses the cutter lever: allowed down to X-15 at 10 mm/s, and only after the filament was cut.
+- `OK_PLOT_ADJUST Z=`: fine adjustment while drawing; it goes into the pen zero, the Z offset of 3D prints stays as it was.
+- The pen's only limits are the axis limits, 0.05 mm inside. Going deeper to the left of the nozzle's X0 (cutter lever) or to the right of the pen's X250 (past the bed) the X speed is 10 mm/s at most; to the left only after the filament was cut.
 - With a pen fitted `G28`, probing, `BED_MESH_CALIBRATE`, input shaper tests, chute and cutter moves are refused; heaters stay off while the mode is on. With LeviQ3 the fitted pen is remembered across restarts (`leviq3_plot_pen.json`).
 - In plotter mode `PAUSE`, `RESUME`, `CANCEL_PRINT` and `PRINT_END` do not heat, retract, purge or cut. Only files in `plotter-hazir/` can be started.
 

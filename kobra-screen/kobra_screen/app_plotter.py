@@ -8,13 +8,13 @@ import re
 import subprocess
 import sys
 
-from . import usb_files
+from . import plot_convert, usb_files
 from .moonraker import MoonrakerError
 
 PLOT_MEASURE_STEPS = ("mark", "unpen", "lower", "align")  # optional, after the pen zero
 PLOT_STEPS = ("prep", "home", "pen", "zero", "area") + PLOT_MEASURE_STEPS + ("file", "frame", "run", "done")
 PLOT_NUDGE_STEPS = (5, 1, 0.1)
-PLOT_CORNER_STEPS = (50, 10, 1)
+PLOT_PAPER_STEPS = (50, 10, 1)
 PLOT_JOG_STEPS = (10, 1, 0.1, 0.05)
 PLOT_DIR = "plotter-hazir"
 PLOT_CACHE_LIMIT = 5
@@ -26,15 +26,15 @@ PLOT_DEFAULTS = {
     "lift": 3.0,
     "draw_speed": 50.0,
     "travel_speed": 150.0,
-    "placement": "center",
+    "placement": "page",
     # kobra3-toolhead-mod pen holder, taken from its model: the pen sits right of and in front of the nozzle. The
     # nozzle is not in that model, so this is good to about 6 mm until "Kalem yerini ölç" was done.
     "offset_x": 48.0,
     "offset_y": -56.0,
 }
 PLOT_OFFSET_LIMIT = 90.0
-PLOT_UNMEASURED_MARGIN = 8.0
-PLOT_PAPER_INSET = 5.0  # first guess for the corners: this far inside an A4 sheet at the front right corner
+PLOT_FRONT_MM = 60.0  # OK_PLOT_MODE FRONT= with hardware/plotter-front-shelf on the table: only says that it is there
+PLOT_FRONT_PAPER_Y = -76.5  # front edge of that shelf, where the A4 sheet begins
 _DEFAULT_AXIS_MIN = (-19.5, -6.0)
 _DEFAULT_AXIS_MAX = (278.5, 260.0)
 _PRINTER_PLOT_EXTS = (".gcode", ".g", ".gco", ".nc")
@@ -52,9 +52,9 @@ def _safe_stem(path):
     return cleaned or "plot"
 
 
-def _compute_plot_area(axis_min, axis_max, offset_x, offset_y):
-    from . import plot_convert
-    return tuple(float(v) for v in plot_convert.plot_area(axis_min, axis_max, offset_x, offset_y))
+def _frame_cmd(corners):
+    return "OK_PLOT_FRAME " + " ".join(
+        "X%d=%.2f Y%d=%.2f" % (i, float(c[0]), i, float(c[1])) for i, c in enumerate(corners, 1))
 
 
 def _job_mark(print_stats):
@@ -83,6 +83,7 @@ class _AppPlotterMixin:
         self.plot_draw_speed = float(PLOT_DEFAULTS["draw_speed"])
         self.plot_travel_speed = float(PLOT_DEFAULTS["travel_speed"])
         self.plot_placement = str(PLOT_DEFAULTS["placement"])
+        self.plot_front = False  # shelf in front of the table fitted while drawing
         self.plot_step = "prep"
         self.plot_jog_step = 1
         self.plot_file_page = 0
@@ -95,17 +96,20 @@ class _AppPlotterMixin:
         self.plot_zero_lost = False
         self.plot_offset_changed = False
         self.plot_offset_measured = False
+        self._plot_offset_first = False  # first entry still going on: X and Y are typed one by one, up to the pen zero
         self.plot_offset_note = None  # (x, y) just measured, shown while the pen goes back on
         self.plot_mark_skipped = False  # "Atla": not asked again until the screen restarts
         self.plot_measure_wanted = False  # asked for in the settings: offer it after the next pen zero
         self.plot_nudge_step = 1
-        # Writable area, set once: "points" = the four corners shown with the pen (nozzle X/Y, front left, front
-        # right, rear right, rear left), "corner" = skipped, paper at the front right corner, "" = never asked.
-        self.plot_area_mode = ""
-        self.plot_area_points = []
-        self.plot_corner_step = 10
-        self._plot_corners = []  # shown so far in this round
-        self.plot_area_wanted = False  # asked for in the settings: after the next pen zero
+        # A4 sheet: "shown" = its right edge was shown with the pen, "corner" = skipped, "" = never asked.
+        self.plot_paper_mode = ""
+        self.plot_paper = None  # shown: (x, y, angle) of its left front corner in nozzle X/Y
+        self.plot_paper_edge = False  # shown without the front corner: that one is where the default sheet has it
+        self.plot_paper_wanted = False  # asked for in the settings: after the next pen zero
+        self.plot_paper_page = 1  # of the "area" step: 1 right front corner, 2 rear end of the right edge, 3 result
+        self.plot_paper_step = 10
+        self._plot_paper_front = None  # shown on page 1: (nozzle X/Y, only the edge)
+        self._plot_paper_new = None  # shown in this round: (paper, only the edge); "Tamam" on page 3 keeps it
         self._plot_measure_saved = False
         self._plot_nudge_inflight = False
         self._plot_nudge_pending = None
@@ -142,8 +146,10 @@ class _AppPlotterMixin:
             "plot_draw_speed": float(self.plot_draw_speed),
             "plot_travel_speed": float(self.plot_travel_speed),
             "plot_placement": str(self.plot_placement),
-            "plot_area_mode": str(self.plot_area_mode),
-            "plot_area_points": [list(p) for p in self.plot_area_points],
+            "plot_front": bool(self.plot_front),
+            "plot_paper_mode": str(self.plot_paper_mode),
+            "plot_paper": list(self.plot_paper) if self.plot_paper else None,
+            "plot_paper_edge": bool(self.plot_paper_edge),
         })
 
     def _plot_macro_state(self):
@@ -156,13 +162,25 @@ class _AppPlotterMixin:
             return False
         return int(st.get("zero_valid", 0) or 0) == 0
 
+    def _plot_macros_old(self):
+        """An update leaves the old macros in Klipper until it restarts, and for good when the cfg was edited."""
+        if "zero_z" in self._plot_macro_state():
+            return False
+        self.notify(self.tr("Makrolar eski, yazıcıyı yeniden başlatın"))
+        return True
+
+    def _plot_needs_zero(self):
+        # In these steps a pen position may just have been typed, and the last poll still knows the old pen zero.
+        return self.plot_step in ("prep", "zero") or self._plot_zero_invalid()
+
     def plot_mode_cmd(self, enable=None, pen=None):
         en = int(bool(self.plot_active if enable is None else enable))
         fitted = self.plot_pen_fitted if pen is None else pen
         # "Pen is gone" is only said on purpose (pen=0): otherwise Klipper keeps what it remembers.
         pen_arg = " PEN=%d" % int(bool(fitted)) if (pen is not None or fitted) else ""
-        return "OK_PLOT_MODE ENABLE=%d%s OFFSET_X=%.2f OFFSET_Y=%.2f LIFT=%.2f" % (
-            en, pen_arg, float(self.plot_offset_x), float(self.plot_offset_y), float(self.plot_lift)
+        return "OK_PLOT_MODE ENABLE=%d%s OFFSET_X=%.2f OFFSET_Y=%.2f LIFT=%.2f FRONT=%g" % (
+            en, pen_arg, float(self.plot_offset_x), float(self.plot_offset_y), float(self.plot_lift),
+            PLOT_FRONT_MM if self.plot_front else 0
         )
 
     def plot_sync(self):
@@ -190,6 +208,7 @@ class _AppPlotterMixin:
         def work():
             try:
                 self.client.gcode(cmd, timeout=15)
+                self.refresh()  # another pen position has just voided the pen zero
             except MoonrakerError:
                 with self._lock:
                     self._plot_synced = False
@@ -281,6 +300,7 @@ class _AppPlotterMixin:
         def work():
             try:
                 fn()
+                self.refresh()  # the buttons come back with the new state, not with the one of the last poll
             finally:
                 with self._lock:
                     self._plot_cmd_busy = False
@@ -346,6 +366,8 @@ class _AppPlotterMixin:
         if self.printing or self.cal.busy or (self.wizard is not None and self.wizard.running):
             self.notify(self.tr("Yazıcı meşgul"))
             return False
+        if self._plot_macros_old():
+            return False
         with self._lock:
             if self._plot_cmd_busy or self.plot_homing:
                 return False
@@ -370,6 +392,7 @@ class _AppPlotterMixin:
             self.plot_homing = True
             self._plot_cmd_busy = True
             self.plot_zero_lost = False
+            self.plot_paused_change = False  # that job is gone: nothing is homed while one is paused
             self.plot_offset_note = None
             self.plot_error = ""
             self._plot_synced = True  # this run sends the mode itself
@@ -444,9 +467,11 @@ class _AppPlotterMixin:
         return self._run_plot_cmd(fn)
 
     def _goto_zero_cmd(self):
-        """The pen zero is taken on the paper: in the middle of the area that was shown, else of the table."""
-        rect = self.plot_area_rect()
-        return "OK_PLOT_GOTO_ZERO" + (" X=%.1f Y=%.1f" % rect[:2] if rect else "")
+        """The pen zero is taken on the paper: in the middle of what is reached of a shown sheet, else of the table."""
+        if self.plot_paper_mode != "shown":
+            return "OK_PLOT_GOTO_ZERO"
+        corners = self._plot_paper_corners(self.plot_paper_pose())
+        return "OK_PLOT_GOTO_ZERO X=%.1f Y=%.1f" % tuple(sum(c) / 4.0 for c in zip(*corners))
 
     def _plot_homed(self):
         homed = str(self.get("toolhead", "homed_axes", "") or "").lower()
@@ -456,7 +481,7 @@ class _AppPlotterMixin:
         """Take the pen zero again without removing the pen or homing."""
         if not self.ready or self.printing or not self.plot_pen_fitted or not self._plot_homed():
             return False
-        return self._goto_pen_zero()
+        return not self._plot_macros_old() and self._goto_pen_zero()
 
     def plot_jog(self, delta):
         if not self.ready:
@@ -511,24 +536,18 @@ class _AppPlotterMixin:
         def fn():
             self.client.gcode("OK_PLOT_ZERO", timeout=30)
             with self._lock:
-                self.plot_offset_changed = False
+                self.plot_offset_changed = self._plot_offset_first = False
                 self.plot_zero_lost = False
                 if self.plot_paused_change:
                     self.plot_paused_change = False
                     self.plot_step = "run"
                 elif self.plot_measure_wanted:
                     self.plot_step = "mark"
-                elif self.plot_area_wanted or not self.plot_area_mode:
-                    self.plot_step = "area"
-                    self._plot_corners = []
                 else:
-                    self.plot_step = self._plot_step_after_area()
+                    self._plot_paper_step_locked()
                 self.plot_error = ""
                 self.dirty = True
-            if self.plot_step == "file":
-                self.refresh_files()
-            elif self.plot_step == "area":
-                self._plot_corner_goto(0)
+            self._plot_paper_step_begin()
 
         return self._run_plot_cmd(fn, self.tr("Kalem sıfırı kaydedildi"))
 
@@ -541,59 +560,97 @@ class _AppPlotterMixin:
             self.dirty = True
         return True
 
-    # ---- writable area: the pen is moved to its four corners, once ----
+    # ---- A4 sheet: the pen shows two points of its right long edge ----
 
-    def _plot_step_after_area(self):
-        # Shown corners are where the pen really is; only the paper-at-the-corner way needs the pen position.
-        if self.plot_area_mode != "points" and not (self.plot_offset_measured or self.plot_mark_skipped):
+    def _plot_step_after_paper(self):
+        # A shown sheet is where the pen really is; only the default place needs the pen position.
+        # Never with the shelf: the nozzle would come down to 2 mm above the table, into the board.
+        if self.plot_paper_mode != "shown" and not (self.plot_offset_measured or self.plot_mark_skipped or self.plot_front):
             return "mark"
         return "file"
 
-    def plot_area_rect(self):
-        """(center x, center y, width, height, angle) of the shown area for the pen, or None."""
-        if self.plot_area_mode != "points":
-            return None
-        from . import plot_convert
-        # a pen offset changed later may move a corner off the table: cut the area there, never refuse the files
-        x0, y0, x1, y1 = self.plot_reach()
-        return plot_convert.rect_from_points([
-            (min(x1, max(x0, x + self.plot_offset_x)), min(y1, max(y0, y + self.plot_offset_y)))
-            for x, y in self.plot_area_points
-        ])
+    def _plot_paper_step_locked(self):
+        """With a pen zero: show the sheet, say whether a shown one still lies there, or go on without when skipped."""
+        if self.plot_paper_wanted or self.plot_paper_mode != "corner":
+            self.plot_step = "area"
+            self._plot_paper_page_locked(1 if self.plot_paper_wanted or not self.plot_paper_mode else 3)
+        else:
+            self.plot_step = self._plot_step_after_paper()
 
-    def plot_area_label(self):
-        rect = self.plot_area_rect()
-        if rect:
-            return "%.0f x %.0f mm" % rect[2:4]
-        return self.tr("Sağ ön köşe" if self.plot_area_mode == "corner" else "Ayarlanmadı")
+    def _plot_paper_step_begin(self):
+        if self.plot_step == "file":
+            self.refresh_files()
+        elif self.plot_step == "area" and self.plot_paper_page == 1:
+            self._plot_paper_goto()
 
-    @property
-    def plot_corner_index(self):
-        return min(3, len(self._plot_corners))
+    def _plot_default_paper(self):
+        """Sheet at the right front corner of the table, or at the front edge of the shelf, for the pen."""
+        return (plot_convert.BED_RIGHT - plot_convert.PAPER_W, PLOT_FRONT_PAPER_Y if self.plot_front else 0.0, 0.0)
 
-    def _plot_corner_guess(self, i):
-        """Nozzle X/Y where corner i probably is, from the corners shown so far and the last area."""
-        old = self.plot_area_points
-        if len(old) != 4:
-            x0, y0, x1, y1 = self.plot_reach()
-            x0 = max(x0, 40.0 + PLOT_PAPER_INSET, self.plot_offset_x)  # the nozzle's X0: right of the cutter lever
-            x1 = min(x1, 250.0 - PLOT_PAPER_INSET)
-            y0, y1 = max(y0, PLOT_PAPER_INSET), y1 - 1.0
-            old = [(x - self.plot_offset_x, y - self.plot_offset_y)
-                   for x, y in ((x0, y0), (x1, y0), (x1, y1), (x0, y1))]
-        new = self._plot_corners
-        if i == 0:
-            return old[0]
-        if i == 1:
-            return (new[0][0] + old[1][0] - old[0][0], new[0][1] + old[1][1] - old[0][1])
-        if i == 3:
-            return (new[0][0] + new[2][0] - new[1][0], new[0][1] + new[2][1] - new[1][1])
-        dx, dy = new[1][0] - new[0][0], new[1][1] - new[0][1]
-        k = math.hypot(old[2][0] - old[1][0], old[2][1] - old[1][1]) / max(1.0, math.hypot(dx, dy))
-        return (new[1][0] - dy * k, new[1][1] + dx * k)
+    def _plot_paper_for_pen(self, paper, edge):
+        """Place of a shown sheet (nozzle X/Y) for the pen."""
+        x, y, angle = paper
+        x, y = x + self.plot_offset_x, y + self.plot_offset_y
+        if edge:
+            # along the shown edge until the right front corner lies as far in front as the one of the default sheet
+            c, s = math.cos(math.radians(angle)), math.sin(math.radians(angle))
+            k = (self._plot_default_paper()[1] - y - plot_convert.PAPER_W * s) / c
+            x, y = x - k * s, y + k * c
+        return x, y, angle
 
-    def _plot_corner_goto(self, i):
-        self.client.gcode("OK_PLOT_HOVER X=%.2f Y=%.2f" % tuple(self._plot_corner_guess(i)), timeout=60)
+    def plot_paper_pose(self):
+        """Place (x, y, angle) of the left front corner of the A4 sheet for the pen."""
+        if self.plot_paper_mode != "shown":
+            return self._plot_default_paper()
+        return self._plot_paper_for_pen(self.plot_paper, self.plot_paper_edge)
+
+    def _plot_paper_corners(self, pose):
+        """Right front, right rear, left rear and left front corner of what the pen reaches of the sheet."""
+        return plot_convert.paper_reach_corners(pose, self.plot_reach())
+
+    def _plot_paper_result(self):
+        """Page 3: (pose, only the edge) of the sheet that was just shown, else of the saved one."""
+        paper, edge = self._plot_paper_new or (self.plot_paper, self.plot_paper_edge)
+        return self._plot_paper_for_pen(paper, edge), edge
+
+    def plot_paper_info(self):
+        pose, edge = self._plot_paper_result()
+        corners = self._plot_paper_corners(pose)
+        (x0, y0), (x1, y1), _, (x3, y3) = corners
+        tilt = math.radians(pose[2])
+        xs, ys = zip(*corners)
+        return {
+            "new": bool(self._plot_paper_new),
+            "angle": pose[2],
+            "width": (x0 - x3) * math.cos(tilt) + (y0 - y3) * math.sin(tilt),
+            "height": math.hypot(x1 - x0, y1 - y0),
+            "edge": edge,
+            # beside the table, or in front of it without the shelf: nothing carries the paper there
+            "over": max(0.0, max(xs) - plot_convert.BED_RIGHT, 0.0 if self.plot_front else -min(ys)),
+        }
+
+    def plot_paper_label(self):
+        if self.plot_paper_mode == "shown":
+            return self.tr("A4, gösterildi")
+        if self.plot_paper_mode == "corner":
+            return self.tr("A4, raf kenarı") if self.plot_front else self.tr("A4, sağ ön köşe")
+        return self.tr("Ayarlanmadı")
+
+    def _plot_paper_page_locked(self, page):
+        self.plot_paper_page = page
+        self._plot_paper_front = self._plot_paper_new = None
+
+    def _plot_forget_paper_locked(self):
+        self.plot_paper_mode, self.plot_paper, self.plot_paper_edge = "", None, False
+        self._plot_paper_page_locked(1)
+
+    def _plot_hover(self, x, y):
+        self.client.gcode("OK_PLOT_HOVER X=%.2f Y=%.2f" % (x, y), timeout=60)
+
+    def _plot_paper_goto(self):
+        """Page 1: the pen waits where the right front corner should be, or where its edge comes into reach."""
+        x, y = self._plot_paper_corners(self.plot_paper_pose())[0]
+        self._plot_hover(x - self.plot_offset_x, y - self.plot_offset_y)
 
     def _plot_pen_xy(self):
         pos = (self.client.query({"gcode_move": ["position"]}).get("gcode_move") or {}).get("position")
@@ -602,36 +659,39 @@ class _AppPlotterMixin:
         except (IndexError, TypeError, ValueError):
             raise MoonrakerError(self.tr("Kalem yeri okunamadı"))
 
-    def plot_start_area(self):
-        """Settings row "Yazı alanı"; takes the pen zero first when there is none."""
+    def plot_start_paper(self):
+        """Settings row "Kâğıt yeri"; takes the pen zero first when there is none."""
         if self.printing:
             self.notify(self.tr("Önce çizimi durdurun"))
             return False
         with self._lock:
-            self.plot_area_wanted = True
+            self.plot_paper_wanted = True
             if self.pages and self.pages[-1][0] == "plot_settings":
                 self.pages.pop()
             self.dirty = True
         if not (self.ready and self.plot_active and self.plot_pen_fitted and self._plot_homed()):
             self.notify(self.tr("Önce kalem sıfırı alın"))
             return True
-        if self._plot_zero_invalid():
+        if self._plot_needs_zero():
             return self.plot_rezero()
+        return self._run_plot_cmd(self._plot_paper_restart)
 
-        def fn():
-            with self._lock:
-                self._plot_corners = []
-                self.plot_step = "area"
-                self.plot_error = ""
-                self.dirty = True
-            self._plot_corner_goto(0)
+    def _plot_paper_restart(self, error=""):
+        with self._lock:
+            self.plot_step = "area"
+            self._plot_paper_page_locked(1)
+            self.plot_error = error
+            self.dirty = True
+        self._plot_paper_goto()
 
-        return self._run_plot_cmd(fn)
+    def _plot_paper_ready(self, *pages):
+        return bool(self._plot_measure_allowed() and self.plot_step == "area" and self.plot_paper_page in pages
+                    and self.plot_pen_fitted and not self._plot_zero_invalid())
 
-    def plot_corner_move(self, axis, sign):
-        if not self._plot_corner_ready():
+    def plot_paper_move(self, axis, sign):
+        if not self._plot_paper_ready(1, 2):
             return False
-        move = (axis, sign * self.plot_corner_step)
+        move = (axis, sign * self.plot_paper_step)
 
         def fn():
             before = self._plot_pen_xy()
@@ -643,73 +703,101 @@ class _AppPlotterMixin:
 
         return self._run_plot_cmd(fn)
 
-    def _plot_corner_ready(self):
-        return bool(self._plot_measure_allowed() and self.plot_step == "area" and self.plot_pen_fitted
-                    and not self._plot_zero_invalid())
-
-    def plot_corner_set(self):
-        if not self._plot_corner_ready():
+    def plot_paper_front(self, edge=False):
+        """Page 1: the pen is at the right front corner of the sheet, or (edge) only somewhere on its right edge."""
+        if not self._plot_paper_ready(1):
             return False
 
         def fn():
-            point = self._plot_pen_xy()
+            x, y = point = self._plot_pen_xy()
             with self._lock:
                 if self.plot_step != "area":
                     return
-                self._plot_corners.append(point)
+                self._plot_paper_front, self.plot_paper_page = (point, edge), 2
+                self.plot_error = ""
                 self.dirty = True
-            if len(self._plot_corners) < 4:
-                self._plot_corner_goto(len(self._plot_corners))
-                return
-            from . import plot_convert
-            if plot_convert.rect_from_points(self._plot_corners) is None:
-                with self._lock:
-                    self._plot_corners = []
-                    self.dirty = True
-                self.notify(self.tr("Noktalar bir alan oluşturmuyor, baştan gösterin"))
-                self._plot_corner_goto(0)
-                return
-            self._plot_area_done("points", self._plot_corners)
+            rear = self.plot_reach()[3] - self.plot_offset_y
+            self._plot_hover(x - (rear - y) * math.tan(math.radians(self.plot_paper_pose()[2])), rear)
 
         return self._run_plot_cmd(fn)
 
-    def plot_corner_back(self):
-        """One corner back; at the first one leave the area as it was."""
-        if not self._plot_corner_ready():
+    def plot_paper_rear(self):
+        """Page 2: the pen is at the rear end of the right edge."""
+        if not self._plot_paper_ready(2):
             return False
-        if not self._plot_corners:
-            if not self.plot_area_mode:
-                return False
-            return self._run_plot_cmd(lambda: self._plot_area_done(self.plot_area_mode, self.plot_area_points))
+        front, edge = self._plot_paper_front
+
+        def fn():
+            rear = self._plot_pen_xy()
+            ox, oy = self.plot_offset_x, self.plot_offset_y
+            paper = plot_convert.paper_from_points(
+                (front[0] + ox, front[1] + oy), (rear[0] + ox, rear[1] + oy),
+                self.plot_reach(), not edge, self._plot_default_paper())
+            if paper is None:
+                self._plot_paper_restart(self.tr("Noktalar A4 kâğıda uymuyor. Kâğıdın SAĞ kenarını gösterin"))
+                return
+            with self._lock:
+                self._plot_paper_new = (paper[0] - ox, paper[1] - oy, paper[2]), edge
+                self.plot_paper_page = 3
+                self.dirty = True
+
+        return self._run_plot_cmd(fn)
+
+    def plot_paper_back(self):
+        """Page 2: back to the first point. Page 1: leave the sheet as it was."""
+        if not self._plot_paper_ready(1, 2):
+            return False
+        if self.plot_paper_page == 1:
+            return bool(self.plot_paper_mode) and self._run_plot_cmd(self._plot_paper_done)
+        point = self._plot_paper_front[0]
 
         def fn():
             with self._lock:
-                last = self._plot_corners.pop()
+                self._plot_paper_page_locked(1)
                 self.dirty = True
-            self.client.gcode("OK_PLOT_HOVER X=%.2f Y=%.2f" % last, timeout=60)
+            self._plot_hover(*point)
 
         return self._run_plot_cmd(fn)
 
-    def plot_area_skip(self):
+    def plot_paper_again(self):
+        return self._plot_paper_ready(3) and self._run_plot_cmd(self._plot_paper_restart)
+
+    def plot_paper_show(self):
+        """Page 3: the pen goes round the part of the sheet it reaches."""
+        if not self._plot_paper_ready(3):
+            return False
+        cmd = _frame_cmd(self._plot_paper_corners(self._plot_paper_result()[0]))
+        return self._run_plot_cmd(lambda: self.client.gcode(cmd, timeout=120))
+
+    def plot_paper_accept(self):
+        """Page 3 "Tamam": only here a newly shown sheet replaces the saved one."""
+        if self._plot_cmd_busy or self.plot_step != "area" or self.plot_paper_page != 3:
+            return False
+        new = self._plot_paper_new
+        return self._run_plot_cmd(lambda: self._plot_paper_done("shown", *new) if new else self._plot_paper_done())
+
+    def plot_paper_skip(self):
         if self._plot_cmd_busy or self.plot_step != "area":
             return False
-        return self._run_plot_cmd(lambda: self._plot_area_done("corner", []),
-                                  self.tr("Kâğıt sağ ön köşeye yaslı sayılacak"))
+        return self._run_plot_cmd(
+            lambda: self._plot_paper_done("corner"),
+            self.tr("Kâğıt rafın ön kenarına yaslı sayılacak") if self.plot_front
+            else self.tr("Kâğıt sağ ön köşeye yaslı sayılacak"))
 
-    def _plot_area_done(self, mode, points):
+    def _plot_paper_done(self, mode="", paper=None, edge=False):
+        """Go on to the file; without a mode the sheet stays as it was."""
         with self._lock:
-            if [tuple(p) for p in points] != self.plot_area_points or mode != self.plot_area_mode:
-                self.plot_placement = "center"  # a new area is there to be used: "Dosyadaki yer" would ignore it
-            self.plot_area_mode = mode
-            self.plot_area_points = [tuple(p) for p in points]
-            self.plot_area_wanted = False
-            self._plot_corners = []
-            self._plot_drop_result_locked()  # made for the old area
+            if mode:
+                self.plot_paper_mode, self.plot_paper, self.plot_paper_edge = mode, paper, edge
+                self._plot_drop_result_locked()  # made for the old place
+            self._plot_paper_page_locked(1)
+            self.plot_paper_wanted = False
             if self.plot_step == "area":
-                self.plot_step = self._plot_step_after_area()
+                self.plot_step = self._plot_step_after_paper()
             self.plot_error = ""
             self.dirty = True
-        self._save_plot_or_notify()
+        if mode:
+            self._save_plot_or_notify()
         self.refresh_files()
 
     # ---- where is the pen? draw a +, take the pen off, put the nozzle on it ----
@@ -734,6 +822,9 @@ class _AppPlotterMixin:
         if self.printing:
             self.notify(self.tr("Önce çizimi durdurun"))
             return False
+        if self.plot_front:
+            self.notify(self.tr("Ölçmek için ön rafı kaldırın"))
+            return False
         with self._lock:
             self.plot_measure_wanted = True
             if self.pages and self.pages[-1][0] == "plot_settings":
@@ -742,7 +833,7 @@ class _AppPlotterMixin:
         if not (self.ready and self.plot_active and self.plot_pen_fitted and self._plot_homed()):
             self.notify(self.tr("Önce kalem sıfırı alın"))
             return True
-        if self._plot_zero_invalid():
+        if self._plot_needs_zero():
             return self.plot_rezero()
         with self._lock:
             self.plot_step = "mark"
@@ -753,11 +844,17 @@ class _AppPlotterMixin:
         with self._lock:
             self.plot_mark_skipped = True
             self.plot_measure_wanted = False
-            self.plot_step = "file"
-            self.plot_error = ""
-            self.dirty = True
-        self.run_async(self.refresh_files)
-        return True
+        if self._plot_zero_invalid():
+            return self.plot_rezero()
+
+        def fn():
+            with self._lock:
+                self._plot_paper_step_locked()
+                self.plot_error = ""
+                self.dirty = True
+            self._plot_paper_step_begin()
+
+        return self._run_plot_cmd(fn)
 
     def plot_measure_mark(self):
         if not self._plot_measure_allowed() or not self.plot_pen_fitted or self._plot_zero_invalid():
@@ -869,8 +966,7 @@ class _AppPlotterMixin:
             except (KeyError, TypeError, ValueError):
                 raise MoonrakerError(self.tr("Kalem yeri okunamadı"))
             with self._lock:
-                self.plot_offset_x, self.plot_offset_y = x, y
-                self.plot_offset_measured = True
+                self._plot_set_offset_locked(x, y)
                 self.plot_offset_note = (x, y)
                 self.plot_measure_wanted = False
                 self.plot_zero_lost = False
@@ -903,14 +999,7 @@ class _AppPlotterMixin:
             ax1 = self.setting("stepper_x", "position_max", _DEFAULT_AXIS_MAX[0])
             ay1 = self.setting("stepper_y", "position_max", _DEFAULT_AXIS_MAX[1])
             amax = (ax1, ay1)
-        return _compute_plot_area(amin, amax, self.plot_offset_x, self.plot_offset_y)
-
-    def plot_area(self):
-        x0, y0, x1, y1 = self.plot_reach()
-        # corners shown with the pen itself are right even when its stored position is not
-        exact = self.plot_offset_measured or self.plot_area_rect() is not None
-        m = 0.0 if exact else PLOT_UNMEASURED_MARGIN
-        return (x0 + m, y0 + m, x1 - m, y1 - m)
+        return plot_convert.plot_area(amin, amax, self.plot_offset_x, self.plot_offset_y)
 
     def plot_settings_dict(self):
         return {
@@ -1032,13 +1121,12 @@ class _AppPlotterMixin:
             return False
 
         settings = self.plot_settings_dict()
-        area = [round(v, 3) for v in self.plot_area()]
-        rect = self.plot_area_rect()
-        rect = [round(v, 3) for v in rect] if rect else None
+        area = [round(v, 3) for v in self.plot_reach()]
+        paper = [round(v, 4) for v in self.plot_paper_pose()]
         key_src = json.dumps({
-            "src": str(path), "usb": bool(is_usb), "converter": 2,  # raise it when the same input gives another file
+            "src": str(path), "usb": bool(is_usb), "converter": 3,  # raise it when the same input gives another file
             "size": int(st.st_size), "mtime": round(float(st.st_mtime), 3),
-            "settings": settings, "area": area, "rect": rect,
+            "settings": settings, "area": area, "paper": paper,
         }, sort_keys=True)
         key = hashlib.sha1(key_src.encode("utf-8")).hexdigest()[:10]
         out_name = "%s_%s.gcode" % (_safe_stem(path), key)
@@ -1046,7 +1134,7 @@ class _AppPlotterMixin:
         dst_path = os.path.join(out_dir, out_name)
         dst_rel = PLOT_DIR + "/" + out_name
         meta_path = os.path.join(self.cache_dir, "plot-meta-%s.json" % key)
-        payload_json = json.dumps({"settings": settings, "area": area, "rect": rect})
+        payload_json = json.dumps({"settings": settings, "area": area, "paper": paper})
         pkg_parent = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
         with self._lock:
@@ -1080,8 +1168,8 @@ class _AppPlotterMixin:
                 self.dirty = True
             if error:
                 self.notify(error)
-            elif settings["placement"] != "center" and (result or {}).get("placed") == "center":
-                self.notify(self.tr("Dosyadaki yer alanın dışında, ortalandı"))
+            elif result.get("off_page"):
+                self.notify(self.tr("Dosya A4 sayfasına göre değil, ortalandı"))
 
         def work():
             try:
@@ -1096,7 +1184,7 @@ class _AppPlotterMixin:
                     try:
                         with open(meta_path, "r", encoding="utf-8") as fh:
                             cached = json.load(fh)
-                        if isinstance(cached, dict) and "min" in cached and "max" in cached:
+                        if isinstance(cached, dict) and "corners" in cached:
                             os.utime(dst_path, None)
                             finish(cached)
                             return
@@ -1135,7 +1223,7 @@ class _AppPlotterMixin:
                     finish(error=self.plot_error_message(parsed.get("error"), parsed.get("info")))
                     return
 
-                if proc.returncode != 0 or not isinstance(parsed, dict) or "min" not in parsed or "max" not in parsed:
+                if proc.returncode != 0 or not isinstance(parsed, dict) or "corners" not in parsed:
                     self._remove_if_exists(dst_path)
                     finish(error=self.tr("Dosya çevrilemedi"))
                     return
@@ -1168,15 +1256,7 @@ class _AppPlotterMixin:
         if (not self.ready or not isinstance(res, dict) or self.plot_converting
                 or self.plot_framing or self._plot_cmd_busy or self._plot_zero_invalid()):
             return False
-        pmin = res.get("min") or (0.0, 0.0)
-        pmax = res.get("max") or (0.0, 0.0)
-        cmd = "OK_PLOT_FRAME XMIN=%.2f YMIN=%.2f XMAX=%.2f YMAX=%.2f" % (
-            float(pmin[0]), float(pmin[1]), float(pmax[0]), float(pmax[1])
-        )
-        corners = res.get("corners")
-        if res.get("angle") and isinstance(corners, list) and len(corners) == 4:
-            cmd = "OK_PLOT_FRAME " + " ".join(
-                "X%d=%.2f Y%d=%.2f" % (i, float(c[0]), i, float(c[1])) for i, c in enumerate(corners, 1))
+        cmd = _frame_cmd(res["corners"])  # held inside the reach, unlike min/max
         with self._lock:
             if self.plot_framing or self._plot_cmd_busy:
                 return False
@@ -1211,6 +1291,8 @@ class _AppPlotterMixin:
         if self._plot_zero_invalid():
             self.notify(self.tr("Önce kalem sıfırı alın"))
             return False
+        if self._plot_macros_old():  # updated since the homing
+            return False
         rel = self.plot_dst_rel
 
         def fn():
@@ -1235,8 +1317,13 @@ class _AppPlotterMixin:
         return self._run_plot_cmd(self.client.print_resume)
 
     def plot_new_sheet(self):
+        if not self.plot_paper_mode:  # the pen position was changed during the drawing
+            return self.plot_start_paper()
+        if self._plot_zero_invalid():
+            return self.plot_rezero()
         with self._lock:
-            self.plot_step = "file"
+            self.plot_step = "area" if self.plot_paper_mode == "shown" else "file"
+            self._plot_paper_page_locked(3)
             self.plot_error = ""
             self.dirty = True
         self.run_async(self.refresh_files)
@@ -1294,12 +1381,13 @@ class _AppPlotterMixin:
         if self.printing:
             self.notify(self.tr("Önce çizimi durdurun"))
             return False
-        if self.plot_pen_fitted:
+        if self.plot_pen_fitted or self.plot_front:
             self.confirm(
-                self.tr("Kalemi çıkardınız mı?\n\nOnaylayınca plotter modu kapanır."),
+                self.tr("Kalemi, rafı, arka takozu ve altlığı çıkardınız mı?\n\nOnaylayınca plotter modu kapanır." if self.plot_front
+                        else "Kalemi çıkardınız mı?\n\nOnaylayınca plotter modu kapanır."),
                 self.plot_exit,
                 "danger",
-                yes_label="Kalem çıkarıldı",
+                yes_label="Çıkardım" if self.plot_front else "Kalem çıkarıldı",
                 no_label="Vazgeç",
             )
             return True
@@ -1322,7 +1410,7 @@ class _AppPlotterMixin:
                 self.plot_zero_lost = False
                 self.plot_paused_change = False
                 self.plot_measure_wanted = False
-                self.plot_area_wanted = False
+                self.plot_paper_wanted = False
                 self.plot_offset_note = None
                 self.plot_offset_changed = False
                 self.plot_step = "prep"
@@ -1351,7 +1439,7 @@ class _AppPlotterMixin:
             "plot_offset_y": (-PLOT_OFFSET_LIMIT, PLOT_OFFSET_LIMIT),
         }
         if field_name == "plot_placement":
-            val = "keep" if str(value) == "keep" else "center"
+            val = "center" if str(value) == "center" else "page"
         elif field_name in bounds:
             lo, hi = bounds[field_name]
             val = max(lo, min(hi, round(float(value), 2)))
@@ -1362,10 +1450,12 @@ class _AppPlotterMixin:
             # A moved pen moves the drawable area (old file is stale) and voids the pen zero in Klipper.
             moved = (field_name in ("plot_offset_x", "plot_offset_y")
                      and abs(val - getattr(self, field_name)) > 0.01 and not self.printing)
-            setattr(self, field_name, val)
-            if field_name in ("plot_offset_x", "plot_offset_y"):
-                self.plot_offset_measured = True
-                self.plot_offset_note = None
+            if field_name == "plot_offset_x":
+                self._plot_set_offset_locked(val, self.plot_offset_y)
+            elif field_name == "plot_offset_y":
+                self._plot_set_offset_locked(self.plot_offset_x, val)
+            else:
+                setattr(self, field_name, val)
             if moved:
                 self._plot_drop_result_locked()
                 rezero = (self.plot_active and self.plot_pen_fitted and self.ready and self._plot_homed()
@@ -1382,17 +1472,71 @@ class _AppPlotterMixin:
         except OSError as exc:
             self.notify(self.tr("Ayar kaydedilemedi: %s") % exc)
             return False
-        if self.plot_active and self.ready and not self.printing and field_name in ("plot_lift", "plot_offset_x", "plot_offset_y"):
+        if self.plot_active and self.printing:
+            self._plot_synced = False  # Klipper gets it when the drawing is over
+        elif self.plot_active and self.ready and field_name in ("plot_lift", "plot_offset_x", "plot_offset_y"):
             cmd = self.plot_mode_cmd()
             if rezero:
                 cmd += "\n" + self._goto_zero_cmd()  # same script: the new offset is set before the move
             self.do(lambda: self.client.gcode(cmd, timeout=60 if rezero else 15))
         return True
 
+    def _plot_set_offset_locked(self, x, y):
+        """Pen position measured or typed in. After the first time another one means a pen that sits elsewhere: the
+        sheet that was shown with the old pen is asked for again."""
+        moved = round(max(abs(x - self.plot_offset_x), abs(y - self.plot_offset_y)), 2) > 0.1
+        if not self.plot_offset_measured:
+            self._plot_offset_first = True
+        elif moved and self.plot_paper_mode == "shown" and not self._plot_offset_first:
+            self._plot_forget_paper_locked()
+        self.plot_offset_x, self.plot_offset_y = x, y
+        self.plot_offset_measured = True
+        self.plot_offset_note = None
+
+    def plot_toggle_front(self):
+        """Settings row "Ön raf": the paper lies higher and elsewhere, so pen zero and paper place start again."""
+        if self.plot_converting or self.plot_busy:
+            return False
+        if self.printing:
+            self.notify(self.tr("Önce çizimi durdurun"))
+            return False
+        if self.plot_front:  # from here on nothing on the screen speaks of the shelf any more
+            self.confirm(
+                self.tr("Rafı, arka takozu ve altlığı tabladan kaldırdınız mı?"),
+                lambda: self._plot_set_front(False),
+                "danger",
+                yes_label="Çıkardım",
+                no_label="Vazgeç",
+            )
+            return True
+        return self._plot_set_front(True)
+
+    def _plot_set_front(self, fitted):
+        if self.plot_converting or self.plot_busy or self.printing:
+            return False
+        with self._lock:
+            self.plot_front = fitted
+            self._plot_forget_paper_locked()
+            self.plot_measure_wanted = self.plot_paused_change = False
+            self.plot_offset_note = None
+            self._plot_drop_result_locked()
+            again = self.plot_active and self.plot_step not in ("prep", "home")
+            if again:
+                self.plot_step = "pen"  # says what to put on the table; the pen zero follows
+            self.dirty = True
+        self._save_plot_or_notify()
+        self.notify(self.tr("Kâğıt yüksekliği değişti, sıfırı yeniden alın"))
+        if self.plot_active and self.ready:
+            cmd = self.plot_mode_cmd()
+            if again and self._plot_homed():
+                cmd += "\nOK_PLOT_PRESENT"  # head up, room for the shelf and the board
+            self._run_plot_cmd(lambda: self.client.gcode(cmd, timeout=60))
+        return True
+
     def plot_toggle_placement(self):
         if self.plot_converting:
             return
-        new_mode = "keep" if self.plot_placement == "center" else "center"
+        new_mode = "page" if self.plot_placement == "center" else "center"
         self.set_plot_setting("plot_placement", new_mode)
         if self.plot_step == "frame" and self.plot_src_path:
             with self._lock:

@@ -148,18 +148,28 @@ class _AppSettingsMixin:
                         setattr(self, key, max(lo, min(hi, float(data[key]))))
                     except (TypeError, ValueError):
                         pass
-            if "plot_placement" in data:
-                self.plot_placement = "keep" if str(data["plot_placement"]) == "keep" else "center"
-            from . import plot_convert
-            mode = data.get("plot_area_mode")
-            try:
-                points = [(float(x), float(y)) for x, y in data.get("plot_area_points") or ()]
-            except (TypeError, ValueError):
-                points = []
-            if mode == "corner":
-                self.plot_area_mode, self.plot_area_points = "corner", []
-            elif mode == "points" and plot_convert.rect_from_points(points):
-                self.plot_area_mode, self.plot_area_points = "points", points
+            if "plot_front" in data:
+                self.plot_front = self._parse_cfg_bool(data["plot_front"], False)
+            if "plot_paper_mode" in data:
+                self.plot_placement = "center" if data.get("plot_placement") == "center" else "page"
+                if data["plot_paper_mode"] == "corner":
+                    self.plot_paper_mode = "corner"
+                elif data["plot_paper_mode"] == "shown":
+                    self._load_plot_paper(data)
+            elif data.get("plot_area_mode") == "corner":  # up to 0.3.13; "center" was only the default then
+                self.plot_paper_mode = "corner"
+
+    def _load_plot_paper(self, data):
+        try:
+            x, y, angle = (float(v) for v in data.get("plot_paper"))
+        except (TypeError, ValueError):
+            return
+        if not (abs(x) < 1000.0 and abs(y) < 1000.0 and abs(angle) < 15.1):
+            return
+        self.plot_paper_mode, self.plot_paper = "shown", (x, y, angle)
+        self.plot_paper_edge = self._parse_cfg_bool(data.get("plot_paper_edge"), False)
+        if self._plot_paper_corners(self.plot_paper_pose()) is None:
+            self._plot_forget_paper_locked()
 
     @staticmethod
     def _parse_cfg_bool(raw, default=False):

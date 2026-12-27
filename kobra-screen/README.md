@@ -84,9 +84,9 @@ Settings → Calibration → Printer calibration calls the open-kobra macros on 
 
 `plot_convert.py` (runs as its own process with `nice -n 19`; turns Inkscape/LightBurn G-code into files in `plotter-hazir/`, the last 5 are kept), `app_plotter.py` (state machine, settings) and `screens_plotter.py` (pages).
 
-- Steps of the `plotter` page: `prep`, `home`, `pen`, `zero`, `area` (four corners of the writable area, once), `mark`/`unpen`/`lower`/`align` (optional: measure the pen position), `file`, `frame`, `run`, `done`. `plot_settings` holds lift, speeds, pen X/Y, writable area and placement.
+- Steps of the `plotter` page: `prep`, `home`, `pen`, `zero`, `area` (place of the A4 sheet from two points of its right edge), `mark`/`unpen`/`lower`/`align` (optional: measure the pen position), `file`, `frame`, `run`, `done`. `plot_settings` holds lift, speeds, pen X/Y, front shelf, paper place and placement.
 - While the mode is on, 3D printing, heating, filament, calibration and plain `G28` buttons are disabled.
-- Keys in `kobra-screen.config`: `plot_active`, `plot_pen_fitted`, `plot_offset_x` (`48.0`), `plot_offset_y` (`-56.0`), `plot_offset_measured`, `plot_lift` (`3.0`), `plot_draw_speed` (`50.0`), `plot_travel_speed` (`150.0`), `plot_placement` (`"center"` / `"keep"`), `plot_area_mode` (`""` / `"points"` / `"corner"`), `plot_area_points` (nozzle X/Y of the corners).
+- Keys in `kobra-screen.config`: `plot_active`, `plot_pen_fitted`, `plot_offset_x` (`48.0`), `plot_offset_y` (`-56.0`), `plot_offset_measured`, `plot_lift` (`3.0`), `plot_draw_speed` (`50.0`), `plot_travel_speed` (`150.0`), `plot_placement` (`"page"` / `"center"`), `plot_front` (`false`), `plot_paper_mode` (`""` not asked yet / `"shown"` / `"corner"` skipped), `plot_paper` (front left corner and angle of the sheet, `[x, y, degrees]`, nozzle coordinates), `plot_paper_edge` (`true`: only the edge was shown). Without `plot_paper_mode` the file is from 0.3.13 or older.
 
 ## Settings
 

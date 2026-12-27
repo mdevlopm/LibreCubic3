@@ -211,6 +211,26 @@ class I18nTests(unittest.TestCase):
             "Cannot reach Moonraker: timed out",
         )
 
+        # Klipper puts the name of the macro and of the exception around the reason
+        for lang in ("tr", "en", "de"):
+            for text, reason in (
+                ("Error evaluating 'gcode_macro OK_PLOT_JOG:gcode': gcode.CommandError: OK_PLOT_JOG reddedildi: "
+                 "nozul tablaya 0.5 mm'den fazla yaklasamaz (hedef Z=0.000).\n",
+                 "nozul tablaya 0.5 mm'den fazla yaklasamaz (hedef Z=0.000)."),
+                ("Error evaluating 'gcode_macro OK_PLOT_JOG:gcode': gcode.CommandError: OK_PLOT_JOG refused: Z is not "
+                 "homed.", "Z is not homed."),
+                ("Error evaluating 'gcode_macro _OK_PLOT_START:gcode': gcode.CommandError: _OK_PLOT_START: cizim "
+                 "kalemin gidebildigi alanin disinda, dosyayi ekrandan yeniden secin.",
+                 "cizim kalemin gidebildigi alanin disinda, dosyayi ekrandan yeniden secin."),
+                ("Error evaluating 'gcode_macro OK_CAL_FLOW:gcode': gcode.CommandError: Calibration refused: a print "
+                 "is running (printing). Cancel it first.",
+                 "Calibration refused: a print is running (printing). Cancel it first."),
+                ("Error evaluating 'gcode_macro X:gcode': jinja2.exceptions.UndefinedError: 'params' has no attribute 'Z'",
+                 "'params' has no attribute 'Z'"),
+                ("Move out of range: 280.000 0.000 5.000 [0.000]", "Move out of range: 280.000 0.000 5.000 [0.000]"),
+            ):
+                self.assertEqual(i18n.tr_error(text, lang), reason)
+
         # Calibration error in English
         app = self._make_app(lang="en")
         app.open_touch_calibration()

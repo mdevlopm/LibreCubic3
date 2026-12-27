@@ -246,7 +246,7 @@ class FakePrinter:
             "output_pin logo_light": {"value": 1.0},
             "gcode_macro _OK_PLOT": {
                 "active": 0, "pen_fitted": 0, "zero_valid": 0, "mesh_ready": 0,
-                "pen_z": 0.0, "offset_x": 0.0, "offset_y": 0.0, "lift": 3.0, "mark_valid": 0,
+                "pen_z": 0.0, "zero_z": 0.0, "offset_x": 0.0, "offset_y": 0.0, "lift": 3.0, "mark_valid": 0,
             },
         }
         self.metadata = {"referenced_tools": [0], "filament_type": "PLA", "filament_colors": ["#E03030"],
@@ -398,6 +398,7 @@ class FakePrinter:
                 eo["current_object"] = active_objs[0] if active_objs else None
                 if progress >= 1.0:
                     stats["state"] = "complete"
+                    self._plot_end()
                     self._finish_active_job("completed")
             ace = self.status.get("ace_instance_0")
             if ace:
@@ -471,6 +472,26 @@ class FakePrinter:
         self.status["toolhead"]["position"][2] = z
         self.status["gcode_move"]["gcode_position"][2] = z
         self.status["gcode_move"]["position"][2] = z
+
+    def _plot_begin(self):
+        """_OK_PLOT_START: while drawing, the Z offset is the pen zero plus the fine adjustment."""
+        pm, origin = self.status["gcode_macro _OK_PLOT"], self.status["gcode_move"]["homing_origin"]
+        if not pm.get("in_plot"):
+            pm["saved_z_offset"] = origin[2]
+        pm["in_plot"] = 1
+        origin[2] = pm["zero_z"] = pm["pen_z"]
+
+    def _plot_keep_z(self):
+        """_OK_PLOT_PAUSE and _OK_PLOT_RESUME: up to 2 mm of fine adjustment go into the pen zero."""
+        pm, origin = self.status["gcode_macro _OK_PLOT"], self.status["gcode_move"]["homing_origin"]
+        if pm.get("in_plot") and pm.get("zero_valid") and abs(origin[2] - pm["pen_z"]) <= 2.0:
+            pm["pen_z"] = origin[2]
+
+    def _plot_end(self):
+        """_OK_PLOT_END: the adjusted height is the new pen zero, the old Z offset comes back."""
+        pm, origin = self.status["gcode_macro _OK_PLOT"], self.status["gcode_move"]["homing_origin"]
+        if pm.get("in_plot"):
+            pm["pen_z"], origin[2], pm["in_plot"] = origin[2], pm["saved_z_offset"], 0
 
     def _plot_measure(self, cmd, named):
         """The pen position macros: draw a +, the user removes the pen and nudges the nozzle onto it."""
@@ -552,7 +573,7 @@ class FakePrinter:
                 elif cmd == "OK_PLOT_MODE":
                     pm = self.status.setdefault("gcode_macro _OK_PLOT", {
                         "active": 0, "pen_fitted": 0, "zero_valid": 0, "mesh_ready": 0,
-                        "pen_z": 0.0, "offset_x": 0.0, "offset_y": 0.0, "lift": 3.0,
+                        "pen_z": 0.0, "zero_z": 0.0, "offset_x": 0.0, "offset_y": 0.0, "lift": 3.0,
                     })
                     if "ENABLE" in named:
                         pm["active"] = int(float(named["ENABLE"]))
@@ -573,6 +594,10 @@ class FakePrinter:
                         pm["offset_y"] = float(named["OFFSET_Y"])
                     if "LIFT" in named:
                         pm["lift"] = float(named["LIFT"])
+                    if "FRONT" in named:
+                        if abs(pm.get("front", 0.0) - float(named["FRONT"])) > 0.01:
+                            pm["zero_valid"] = 0
+                        pm["front"] = float(named["FRONT"])
                 elif cmd == "OK_PLOT_HOME":
                     pm = self.status.setdefault("gcode_macro _OK_PLOT", {})
                     if pm.get("pen_fitted"):
@@ -600,12 +625,18 @@ class FakePrinter:
                 elif cmd == "OK_PLOT_ZERO":
                     pm = self.status.setdefault("gcode_macro _OK_PLOT", {})
                     z = float(self.status["gcode_move"]["position"][2])
-                    pm["pen_z"] = z
+                    pm["pen_z"] = pm["zero_z"] = z
                     pm["zero_valid"] = 1
+                    if pm.get("in_plot"):
+                        self.status["gcode_move"]["homing_origin"][2] = z
                     lift = float(pm.get("lift", 3.0))
                     self.status["toolhead"]["position"][2] = round(z + lift, 3)
                     self.status["gcode_move"]["gcode_position"][2] = round(z + lift, 3)
                     self.status["gcode_move"]["position"][2] = round(z + lift, 3)
+                elif cmd == "OK_PLOT_ADJUST":
+                    if self.status["gcode_macro _OK_PLOT"].get("in_plot"):
+                        origin = self.status["gcode_move"]["homing_origin"]
+                        origin[2] = round(origin[2] + float(named["Z"]), 4)
                 elif cmd == "OK_PLOT_HOVER":
                     pm = self.status["gcode_macro _OK_PLOT"]
                     if not (pm.get("active") and pm.get("pen_fitted") and pm.get("zero_valid")):
@@ -613,13 +644,16 @@ class FakePrinter:
                     pos = self.status["gcode_move"]["position"]
                     x = float(named.get("X", pos[0] + float(named.get("DX", 0))))
                     y = float(named.get("Y", pos[1] + float(named.get("DY", 0))))
-                    x = min(max(x, -15.0), 248.0, 250.0 - pm.get("offset_x", 0.0))
-                    y = min(max(y, -4.0, -pm.get("offset_y", 0.0)), 260.0)
+                    x, y = min(max(x, -19.45), 278.45), min(max(y, -5.95), 259.95)  # the axis limits, 0.05 mm inside
                     for p in (pos, self.status["toolhead"]["position"], self.status["gcode_move"]["gcode_position"]):
                         p[:2] = [round(x, 3), round(y, 3)]
                     self._plot_z(round(pm["pen_z"] + pm.get("lift", 3.0), 3))
                 elif cmd == "OK_PLOT_FRAME":
-                    pass
+                    pm = self.status["gcode_macro _OK_PLOT"]
+                    for i in "1234":
+                        x, y = float(named["X" + i]) - pm["offset_x"], float(named["Y" + i]) - pm["offset_y"]
+                        if not (-19.5 + 0.04 <= x <= 278.5 - 0.04 and -6.0 + 0.04 <= y <= 260.0 - 0.04):
+                            raise ValueError("OK_PLOT_FRAME: cerceve kalemin gidebildigi alanin disinda.")
                 elif cmd == "OK_PLOT_PRESENT":
                     if not self.status["gcode_macro _OK_PLOT"].get("zero_valid"):
                         self._plot_z(max(80.0, self.status["toolhead"]["position"][2]))
@@ -801,6 +835,8 @@ class FakePrinter:
             fname = query["filename"][0]
             stats.update(state="printing", filename=fname, print_duration=0.0, filament_used=0.0)
             self.status["virtual_sdcard"]["progress"] = 0.0
+            if fname.startswith("plotter-hazir/"):
+                self._plot_begin()
             if fname == "kutu_01.gcode":
                 self.status["exclude_object"] = {"objects": [], "excluded_objects": [], "current_object": None}
             else:
@@ -828,10 +864,13 @@ class FakePrinter:
             }
         elif path == "/printer/print/pause":
             stats["state"] = "paused"
+            self._plot_keep_z()
         elif path == "/printer/print/resume":
             stats["state"] = "printing"
+            self._plot_keep_z()
         elif path == "/printer/print/cancel":
             stats["state"] = "cancelled"
+            self._plot_end()
             self._finish_active_job("cancelled")
         elif path == "/machine/reboot":
             self.rebooted = True

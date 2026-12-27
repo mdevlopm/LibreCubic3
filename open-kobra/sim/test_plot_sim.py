@@ -5,7 +5,7 @@
 
 Exit code 0: all passed, 1: a check failed, 77: printer files missing.
 """
-import argparse, json, math, os, re, shutil, subprocess, sys, tempfile
+import argparse, json, math, os, re, shutil, subprocess, sys, tempfile, types
 from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -22,7 +22,7 @@ def plot_gcode(strokes, lift=3.0, draw_f=3000, travel_f=9000, pause_mid=None, z_
         lines.append("G1 Z0 F1200")
         for pi, (x, y) in enumerate(pts[1:], 1):
             if z_adjust_mid and z_adjust_mid[:2] == (si, pi):
-                lines.append("SET_GCODE_OFFSET Z_ADJUST=%.3f MOVE=1" % z_adjust_mid[2])
+                lines.append("OK_PLOT_ADJUST Z=%.3f" % z_adjust_mid[2])
             lines.append("G1 X%.3f Y%.3f F%d" % (x, y, draw_f))
             if pause_mid == (si, pi):
                 lines.append("PAUSE")
@@ -124,19 +124,22 @@ PAUSE
 G1 X120 Y120 F3000
 """
 
-def _convert_e2e(tree, base, tag, src_text, ox=20.0, oy=-15.0, lift=3.0, placement="center", rect=None):
-    ks_dir = os.path.join(tree, "kobra-screen")
-    if ks_dir not in sys.path:
-        sys.path.insert(0, ks_dir)
+def load_converter(tree):
+    if tree + "/kobra-screen" not in sys.path:
+        sys.path.insert(0, tree + "/kobra-screen")
     from kobra_screen import plot_convert
+    return plot_convert
+
+def _convert_e2e(pc, base, tag, src_text, ox, oy, lift, placement="page", paper=None):
+    """Converts like the screen: (file text, result, corners of the part of the sheet the pen reaches)."""
     src_p = os.path.join(base, tag + "_src.gcode")
     dst_p = os.path.join(base, tag + "_out.gcode")
     open(src_p, "w", encoding="utf8").write(src_text)
-    area = plot_convert.plot_area((-19.5, -6.0), (278.5, 260.0), ox, oy)
+    area = pc.plot_area((-19.5, -6.0), (278.5, 260.0), ox, oy)
     settings = {"lift": lift, "draw_speed": 50.0, "travel_speed": 150.0,
                 "placement": placement, "offset_x": ox, "offset_y": oy}
-    res = plot_convert.convert(src_p, dst_p, settings, area, rect)
-    return open(dst_p, encoding="utf8").read(), res
+    res = pc.convert(src_p, dst_p, settings, area, paper)
+    return open(dst_p, encoding="utf8").read(), res, pc.paper_reach_corners(paper or TABLE_CORNER, area)
 
 SCENARIOS = {
     "plot_ok": dict(
@@ -325,15 +328,32 @@ SCENARIOS = {
             "SDCARD_PRINT_FILE FILENAME=a.gcode",
         ],
     ),
+    # PAUSE that gets its turn before _OK_PLOT_START or after _OK_PLOT_END: RESUME must leave no pen offset behind
+    "pause_outside": dict(
+        kind="exit_then_print", ox=48.0, oy=-56.0, lift=3.0, pen_z=40.0,
+        bed_sx=0.002, bed_sy=-0.0015,
+        strokes=TWO_A,
+        files={
+            "plotter-hazir/po.gcode": "PAUSE\n" + plot_gcode(TWO_A, lift=3.0),
+            "a.gcode": ts.G(),
+        },
+        script=setup_script(48.0, -56.0, 3.0, 40.0) + [
+            "SDCARD_PRINT_FILE FILENAME=plotter-hazir/po.gcode", "RESUME", "PAUSE", "RESUME",
+            "OK_PLOT_PEN FITTED=0",
+            "OK_PLOT_MODE ENABLE=0",
+            "@FILAMENT 1",
+            "SDCARD_PRINT_FILE FILENAME=a.gcode",
+        ],
+    ),
     "e2e_gcodetools": dict(
-        kind="e2e", e2e_tag="gcodetools", src=GCODETOOLS_SRC,
+        kind="e2e", e2e_tag="gcodetools", src=GCODETOOLS_SRC, placement="center",
         ox=20.0, oy=-15.0, lift=3.0, pen_z=25.0,
         bed_sx=0.002, bed_sy=-0.0015,
         files={},
         script=[],
     ),
     "e2e_lightburn": dict(
-        kind="e2e", e2e_tag="lightburn", src=LIGHTBURN_SRC,
+        kind="e2e", e2e_tag="lightburn", src=LIGHTBURN_SRC, placement="page",
         ox=20.0, oy=-15.0, lift=3.0, pen_z=25.0,
         bed_sx=0.002, bed_sy=-0.0015,
         files={},
@@ -435,20 +455,39 @@ def _paused_plot(name, after, **k):
     f = "plotter-hazir/%s.gcode" % name
     return dict(dict(ox=15.0, oy=-10.0, lift=3.0, pen_z=25.0, bed_sx=0.002, bed_sy=-0.0015, strokes=SQ,
                      files={f: plot_gcode(SQ, lift=3.0, pause_mid=(0, 2))},
-                     script=setup_script(15.0, -10.0, 3.0, 25.0) + ["SDCARD_PRINT_FILE FILENAME=" + f] + after), **k)
+                     script=setup_script(15.0, -10.0, 3.0, k.get("pen_z", 25.0)) + ["SDCARD_PRINT_FILE FILENAME=" + f] + after), **k)
 
 SCENARIOS.update({
-    "pause_z_adjust": _paused_plot("adj", ["SET_GCODE_OFFSET Z_ADJUST=-0.2 MOVE=1", "RESUME"],
+    "pause_z_adjust": _paused_plot("adj", ["OK_PLOT_ADJUST Z=-0.20", "RESUME"],
                                    kind="plot_adjust", delta=-0.2),
     "pause_offset_reset": _paused_plot("rst", ["SET_GCODE_OFFSET Z=0 MOVE=0", "RESUME"],
                                        kind="plot_adjust", delta=0.0),
     "pause_new_zero": _paused_plot("nz", [
         "OK_PLOT_PEN FITTED=1", "OK_PLOT_GOTO_ZERO", "OK_PLOT_JOG Z=-40", "OK_PLOT_JOG Z=-10",
-        "OK_PLOT_JOG Z=-4", "OK_PLOT_ZERO", "SET_GCODE_OFFSET Z_ADJUST=-0.1 MOVE=1", "RESUME"],
+        "OK_PLOT_JOG Z=-4", "OK_PLOT_ZERO", "OK_PLOT_ADJUST Z=-0.10", "RESUME"],
         kind="plot_adjust", delta=-0.1, pen_z_new=26.0),
-    "pause_adjust_cancel": _paused_plot("adjc", ["SET_GCODE_OFFSET Z_ADJUST=-0.2 MOVE=1", "CANCEL_PRINT"],
+    "pause_adjust_cancel": _paused_plot("adjc", ["OK_PLOT_ADJUST Z=-0.20", "CANCEL_PRINT"],
                                         kind="plot_adjust_cancel", delta=-0.2),
+    # a pen that sticks out only 1 mm: the nozzle stays 0.5 mm over the table, a refused tap changes nothing
+    "adjust_limit": _paused_plot("low", ["OK_PLOT_ADJUST Z=-0.45", "@TRY OK_PLOT_ADJUST Z=-0.10", "OK_PLOT_ADJUST Z=-0.04",
+                                         "@TRY OK_PLOT_ADJUST Z=-0.05", "OK_PLOT_ADJUST Z=0.01", "RESUME"],
+                                 kind="plot_adjust", pen_z=1.0, delta=-0.48),
 })
+
+# "Z ince ayar" tapped where no pen offset is set: paused before the drawing, during the final lift, paused after it,
+# during the lift after CANCEL_PRINT. The Z offset of 3D prints must survive all of them.
+TAP = "OK_PLOT_ADJUST Z=-0.05"
+SCENARIOS["adjust_outside"] = dict(
+    kind="two_sheets", ox=48.0, oy=-56.0, lift=3.0, pen_z=40.0, z_adjust=-0.1, saved_z=-0.12,
+    bed_sx=0.002, bed_sy=-0.0015, strokes_list=[TWO_A, TWO_B], states=["paused", "paused", "cancelled"],
+    files={"plotter-hazir/o1.gcode": "PAUSE\n" + plot_gcode(TWO_A, z_adjust_mid=(0, 1, -0.1)) + "PAUSE\n",
+           # time for CANCEL_PRINT to get its turn before the _OK_PLOT_END of the file
+           "plotter-hazir/o2.gcode": plot_gcode(TWO_B).replace("_OK_PLOT_END", "OK_PLOT_ADJUST Z=0\nG4 P5000\nM400\n_OK_PLOT_END")},
+    script=["SET_GCODE_OFFSET Z=-0.12"] + setup_script(48.0, -56.0, 3.0, 40.0) + [
+        "SDCARD_PRINT_FILE FILENAME=plotter-hazir/o1.gcode", TAP, "@TAP _OK_PLOT_END " + TAP, "RESUME", TAP, "CANCEL_PRINT",
+        "@TAP OK_PLOT_ADJUST CANCEL_PRINT", "@TAP _OK_PLOT_END " + TAP, "SDCARD_PRINT_FILE FILENAME=plotter-hazir/o2.gcode",
+        "@VARS", "OK_PLOT_PEN FITTED=0", "OK_PLOT_MODE ENABLE=0"],
+)
 
 # -- pen offset measurement: ox/oy are the REAL pen offset, Klipper starts with 0/0 stored
 REAL_OX, REAL_OY = 52.4, -61.8
@@ -461,29 +500,101 @@ MEASURE_AGAIN = ["OK_PLOT_MARK", "OK_PLOT_PEN FITTED=0", "OK_PLOT_MEASURE_GOTO",
 NEW_MARK = ["OK_PLOT_PEN FITTED=1"] + ZERO_AGAIN + ["OK_PLOT_MARK", "OK_PLOT_PEN FITTED=0"]
 MEASURE_CMDS = ["OK_PLOT_MEASURE_GOTO", "OK_PLOT_MEASURE_DOWN", "OK_PLOT_NUDGE X=1", "OK_PLOT_MEASURE_SAVE"]
 
-# every edge, a diagonal, and strokes that start, stay and end where the head presses the cutter lever (pen X < 48)
-REACH = [[(33.0, 0.0), (250.0, 0.0), (250.0, 204.0), (33.0, 204.0), (33.0, 0.0)], [(250.0, 0.0), (33.0, 204.0)],
-         [(35.0, 60.0), (45.0, 80.0), (34.0, 100.0)], [(120.0, 90.0), (40.0, 95.0)], [(36.0, 150.0), (60.0, 150.0)]]
-REACH_SRC = "G21\nG90\nG0 Z5\n" + "".join(
-    "G0 X%g Y%g\nG1 Z-1 F600\n" % s[0] + "".join("G1 X%g Y%g F3000\n" % p for p in s[1:]) + "G0 Z5\n" + ("M0\n" if i == 2 else "")
-    for i, s in enumerate(REACH))
-LEVER = [[(40.0, 40.0), (120.0, 40.0), (120.0, 90.0), (40.0, 90.0), (40.0, 40.0)]]
-LEVER_SRC = "G21\nG90\nG0 Z5\nG0 X40 Y40\nG1 Z-1 F600\nG1 X120 F3000\nG1 Y90\nG1 X40\nG1 Y40\nG0 Z5\n"
-# writable area 100 x 60 mm turned by 9 degrees around X95 Y80, its left corners in the cutter lever zone
-AREA_RECT = (95.0, 80.0, 100.0, 60.0, 9.0)
-AREA_SRC = [[(0.0, 0.0), (200.0, 0.0), (200.0, 100.0), (0.0, 100.0), (0.0, 0.0)], [(200.0, 0.0), (0.0, 100.0)]]
-def _area_pt(x, y):          # 200 x 100 source -> scale 0.5, middle on the middle, turned
-    u, v, c, s = (x - 100.0) * 0.5, (y - 50.0) * 0.5, math.cos(math.radians(9)), math.sin(math.radians(9))
-    return 95.0 + c * u - s * v, 80.0 + s * u + c * v
-# (parameters, nozzle X/Y it must end at)
-AREA_HOVERS = [("X=-3 Y=61", (-3.0, 61.0)), ("DX=-50", (-15.0, 61.0)), ("DY=-50", (-15.0, 56.0)), ("DX=10", (-5.0, 56.0)),
-               ("X=400 Y=400", (202.0, 260.0)), ("X=-400", (-15.0, 260.0)), ("X=100 Y=100", (100.0, 100.0))]
-def _cut(name, **k):
-    f = "plotter-hazir/%s.gcode" % name
-    return dict(dict(kind="cut", ox=48.0, oy=-56.0, lift=3.0, pen_z=40.0, strokes=LEVER, convert={f: LEVER_SRC},
+# -- A4 sheets drawn through the converter. A sheet is (x, y, angle): bed place of its left front corner.
+TABLE_CORNER = (40.0, 0.0, 0.0)                     # right front corner of the sheet at the one of the table
+SHELF = (40.0, -76.5, 0.0)                          # the same with the shelf in front of the table
+
+def reach(ox, oy):
+    """pen area: the axis limits X-19.5..278.5 Y-6..260, 0.05 mm inside"""
+    return -19.45 + ox, -5.95 + oy, 278.45 + ox, 259.95 + oy
+
+def on_bed(sheet, strokes):
+    x, y, a = sheet[0], sheet[1], math.radians(sheet[2])
+    return [[(x + u * math.cos(a) - v * math.sin(a), y + u * math.sin(a) + v * math.cos(a)) for u, v in s] for s in strokes]
+
+def tilted(deg, front):
+    """sheet with its right front corner at X250 Y=front"""
+    a = math.radians(deg)
+    return 250.0 - 210.0 * math.cos(a), front - 210.0 * math.sin(a), deg
+
+def box(x0, y0, x1, y1):
+    return [(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)]
+
+def job(sheet, strokes, draw="in place", **k):
+    """a drawing in page coordinates; draw: where it must end up on the bed, None = made smaller to fit"""
+    return dict(k, sheet=sheet, strokes=strokes, draw=on_bed(sheet, strokes) if draw == "in place" else draw)
+
+def job_src(j):
+    return "G21\nG90\nG0 Z5\n" + "".join(
+        "G0 X%.4f Y%.4f\nG1 Z-1 F600\n" % st[0] + "".join("G1 X%.4f Y%.4f F3000\n" % q for q in st[1:]) + "G0 Z5\n"
+        + ("M0\n" if i == j.get("m0_after") else "") for i, st in enumerate(j["strokes"]))
+
+def plot(name):
+    return "SDCARD_PRINT_FILE FILENAME=plotter-hazir/%s.gcode" % name
+
+LEVER = [box(40.0, 40.0, 120.0, 90.0)]
+def _cut(**k):
+    return dict(dict(kind="cut", ox=48.0, oy=-56.0, lift=3.0, pen_z=40.0, strokes=LEVER,
+                     jobs={"cut": job(TABLE_CORNER, [box(0.0, 40.0, 80.0, 90.0)])},
                      script=["OK_PLOT_MODE ENABLE=1 PEN=0 OFFSET_X=48 OFFSET_Y=-56 LIFT=3", "OK_PLOT_HOME",
                              "@TRY M104 S200", "@TRY M109 S200"]
-                     + setup_script(48.0, -56.0, 3.0, 40.0)[2:] + ["SDCARD_PRINT_FILE FILENAME=" + f]), **k)
+                     + setup_script(48.0, -56.0, 3.0, 40.0)[2:] + [plot("cut")]), **k)
+
+def _limits(ox, oy, end=()):
+    """Every axis limit with the pen fitted: hovered to and past, framed, and drawn on two sheets that touch it,
+    with the speed factor of a 3D print left on and set again before a drawing.
+    A script line with a tuple: what must come out of it, a nozzle position or the text of the refusal."""
+    x0, y0, x1, y1 = reach(ox, oy)
+    long = y1 - y0 + 10.0                           # both sheets begin 10 mm in front of the reach
+    page = [box(0.0, 10.0, 210.0, long), [(210.0, 10.0), (0.0, long)], [(5.0, 80.0), (15.0, 90.0), (2.0, 100.0)],
+            [(0.0, 10.0), (210.0, long)], [(205.0, 80.0), (195.0, 90.0), (208.0, 100.0)]]
+    hy = 127.0 - oy
+    return dict(
+        kind="sheets", ox=ox, oy=oy, lift=3.0, pen_z=40.0, bed_sx=0.0, bed_sy=0.003, zones=("left", "right"),
+        jobs={"left": job((x0, y0 - 10.0, 0.0), page, m0_after=2), "right": job((x1 - 210.0, y0 - 10.0, 0.0), page)},
+        script=["M220 S166"] + setup_script(ox, oy, 3.0, 40.0) + [
+            ("OK_PLOT_HOVER X=-400", (-19.45, hy)), ("OK_PLOT_HOVER Y=-400", (-19.45, -5.95)),
+            ("OK_PLOT_HOVER DX=-10 DY=-10", (-19.45, -5.95)), ("OK_PLOT_HOVER DX=50 DY=50", (30.55, 44.05)),
+            ("OK_PLOT_HOVER X=400", (278.45, 44.05)), ("OK_PLOT_HOVER Y=400", (278.45, 259.95)),
+            ("OK_PLOT_HOVER DX=1 DY=1", (278.45, 259.95)), ("OK_PLOT_HOVER X=-400 Y=-400", (-19.45, -5.95)),
+            ("OK_PLOT_HOVER X=400 Y=400", (278.45, 259.95)), ("OK_PLOT_GOTO_ZERO X=-400 Y=-400", (-19.45, -5.95)),
+            ("OK_PLOT_GOTO_ZERO X=400 Y=400", (278.45, 259.95)), ("OK_PLOT_HOVER X=-19.45 Y=-5.95", (-19.45, -5.95)),
+            ("OK_PLOT_GOTO_ZERO", (127.0 - ox, hy)),
+            "OK_PLOT_FRAME XMIN=%.2f YMIN=%.2f XMAX=%.2f YMAX=%.2f" % (x0, y0, x1, y1),
+            "OK_PLOT_FRAME {left}", "M220 S166", plot("left"), "RESUME", "OK_PLOT_FRAME {right}", plot("right")]
+        + [("@TRY %s XMIN=%.2f YMIN=%.2f XMAX=%.2f YMAX=%.2f" % ((c,) + q), "outside of the pen's reach")
+           for c in ("OK_PLOT_FRAME", "_OK_PLOT_START LIFT=3")
+           for q in ((x0 - 0.03, y0, x1, y1), (x0, y0 - 0.03, x1, y1), (x0, y0, x1 + 0.03, y1), (x0, y0, x1, y1 + 0.03))]
+        + list(end))
+
+def _tilted(deg, front, ox, oy, inner, end=(), **k):
+    """A sheet that lies askew: a full A4 drawing, made smaller to fit, and one that stays where it is on the page"""
+    sheet = tilted(deg, front)
+    return dict(dict(
+        kind="sheets", ox=ox, oy=oy, lift=3.0, pen_z=40.0, bed_sx=0.001, bed_sy=0.003,
+        jobs={"full": job(sheet, [box(0.0, 0.0, 210.0, 297.0), [(210.0, 0.0), (0.0, 297.0)], [(0.0, 60.0), (100.0, 60.0)]], None),
+              "inner": job(sheet, [box(*inner), [(inner[0], inner[1]), (inner[2], inner[3])]])},
+        script=setup_script(ox, oy, 3.0, 40.0) + ["OK_PLOT_FRAME {full_sheet}", "OK_PLOT_FRAME {full}", plot("full"),
+                                                  "OK_PLOT_FRAME {inner}", plot("inner")] + list(end)), **k)
+
+def _zone_pause(ox, oy):
+    """PAUSE with the pen down in both slow zones: inside a line that goes deeper and at the limit, then RESUME;
+    a third one at the limit, then CANCEL_PRINT"""
+    x0, y0, x1, y1 = reach(ox, oy)
+    jobs = {}
+    for name, sheet, far, mid, near in (("left", (x0, 0.0, 0.0), x0, x0 + 9.0, 120.0),
+                                        ("right", (x1 - 210.0, 0.0, 0.0), x1, 300.0, 200.0)):
+        line = [(near, 40.0), (mid, 40.0), (far, 40.0), (far, 90.0), (near, 90.0)]
+        jobs[name] = job(sheet, [[(x - sheet[0], y) for x, y in line]], [line[:4]], cancelled=True,
+                         pause_after=["G1 X%.3f Y%.3f" % q for q in line[1:4]])
+    return dict(kind="sheets", ox=ox, oy=oy, lift=3.0, pen_z=40.0, bed_sx=0.0, bed_sy=0.003, zones=("left", "right"), jobs=jobs,
+                script=setup_script(ox, oy, 3.0, 40.0) + [l for n in ("left", "right") for l in (
+                    plot(n), "RESUME", "RESUME", "CANCEL_PRINT")])
+
+def _landscape(x, y):
+    """the page of a landscape file lies turned by 90 degrees on the sheet"""
+    return 210.0 - y, x
+LAND = [box(20.0, 5.0, 275.0, 205.0), [(30.0, 20.0), (150.0, 20.0), (150.0, 60.0)]]
 
 SCENARIOS.update({
     "offset_measure": dict(
@@ -493,50 +604,59 @@ SCENARIOS.update({
         script=setup_script() + MEASURE_FIRST + ["OK_PLOT_PEN FITTED=1"] + ZERO_AGAIN
         + ["SDCARD_PRINT_FILE FILENAME=plotter-hazir/m.gcode"] + MEASURE_AGAIN,
     ),
-    # the pen holder of kobra3-toolhead-mod drawn to every edge it may reach, then one step past each edge
-    "reach_limits": dict(
-        kind="reach_limits", ox=48.0, oy=-56.0, lift=3.0, pen_z=40.0, bed_sx=0.003, bed_sy=0.003,
-        strokes=REACH, convert={"plotter-hazir/r.gcode": REACH_SRC},
-        script=setup_script(48.0, -56.0, 3.0, 40.0) + [
-            "OK_PLOT_FRAME XMIN=33 YMIN=0 XMAX=250 YMAX=204", "SDCARD_PRINT_FILE FILENAME=plotter-hazir/r.gcode", "RESUME"]
-        + ["@TRY %s XMIN=%s YMIN=%s XMAX=%s YMAX=%s" % (c, x0, y0, x1, y1) for c in ("OK_PLOT_FRAME", "_OK_PLOT_START LIFT=3")
-           for x0, y0, x1, y1 in ((32, 0, 250, 204), (33, -1, 250, 204), (33, 0, 251, 204), (33, 0, 250, 205))],
+    # the pen holder of kobra3-toolhead-mod, then offsets that do not come out even
+    "reach_limits": _limits(48.0, -56.0, [
+        "OK_PLOT_MODE OFFSET_X=143", "OK_PLOT_ZERO", ("@TRY OK_PLOT_MARK", "beyond the axis limits")]),
+    "reach_limits_b": _limits(47.6, -55.4),
+    "reach_limits_c": _limits(52.37, -61.83),
+    "sheet_tilted_left": _tilted(3.0, 0.0, 48.0, -56.0, (5.0, 5.0, 205.0, 200.0), [
+        ("@TRY OK_PLOT_FRAME X1=60 Y1=20 X2=326.48 Y2=20 X3=200 Y3=90 X4=60 Y4=90", "outside of the pen's reach"),
+        ("@TRY OK_PLOT_HOVER X=nan", "invalid position"), "OK_PLOT_PEN FITTED=0", ("@TRY OK_PLOT_HOVER DX=1", "is not ready"),
+        "OK_PLOT_PEN FITTED=1", ("@TRY OK_PLOT_HOVER DX=1", "is not ready")], zones=("left",)),
+    "sheet_tilted_right": _tilted(-3.0, -76.5, 52.37, -61.83, (5.0, 15.0, 205.0, 262.0), zones=("right",)),
+    # shelf in front of the table, an upright and a landscape page on it: drawn 62 mm past the front edge of the table,
+    # where the nozzle cannot probe (keeping the edge value would be 0.4 mm off there); the map is dropped once and
+    # loaded again. Ends with a move in normal mode, at the speed factor and acceleration from before.
+    "front_shelf": dict(
+        kind="sheets", ox=48.0, oy=-56.0, lift=3.0, pen_z=40.0, bed_sx=0.001, bed_sy=0.006, zones=("left",),
+        jobs={"upright": job(SHELF, [box(0.0, 14.55, 210.0, 280.45), [(210.0, 14.55), (20.0, 176.5)],
+                                     [(20.0, 46.5), (200.0, 46.5)], [(110.0, 96.5), (110.0, 14.55)]]),
+              "land": job(SHELF, LAND, on_bed(SHELF, [[_landscape(*q) for q in st] for st in LAND]))},
+        script=["M220 S150", "OK_PLOT_MODE ENABLE=0"]
+        + [c + " FRONT=60" if "OK_PLOT_MODE" in c else c for c in setup_script(48.0, -56.0, 3.0, 40.0)] + [
+            "OK_PLOT_FRAME {upright_sheet}", "OK_PLOT_FRAME {upright}", "BED_MESH_CLEAR", plot("upright"),
+            "OK_PLOT_FRAME {land}", plot("land"),
+            ("@TRY OK_PLOT_MODE FRONT=71", "FRONT must be 0 to 70"), ("@TRY OK_PLOT_MODE FRONT=-1", "FRONT must be 0 to 70"),
+            ("@TRY OK_PLOT_MODE FRONT=nan", "FRONT must be 0 to 70"), ("@TRY OK_PLOT_MARK", "front shelf"),
+            "@VARS", "OK_PLOT_MODE FRONT=0", "@VARS", ("@TRY OK_PLOT_HOVER DX=1", "is not ready"), "OK_PLOT_ZERO",
+            "OK_PLOT_FRAME XMIN=60 YMIN=-20 XMAX=200 YMAX=100",      # the shelf is no limit of the pen
+            "OK_PLOT_MODE FRONT=60", "OK_PLOT_PEN FITTED=0", "OK_PLOT_MODE ENABLE=0", "@VARS", "G91", "G1 X60 F12000", "M400"],
     ),
-    # the four corners shown with the pen, then a drawing too big for them: fitted, turned, framed and drawn there
-    "area_fit": dict(
-        kind="area_fit", ox=48.0, oy=-56.0, lift=3.0, pen_z=40.0, bed_sx=0.003, bed_sy=0.003, hovers=AREA_HOVERS,
-        strokes=[[_area_pt(x, y) for x, y in s] for s in AREA_SRC],
-        convert={"plotter-hazir/ar.gcode": "G21\nG90\nG0 Z5\n" + "".join(
-            "G0 X%g Y%g\nG1 Z-1 F600\n" % s[0] + "".join("G1 X%g Y%g F3000\n" % p for p in s[1:]) + "G0 Z5\n"
-            for s in AREA_SRC)},
-        rect=AREA_RECT,
-        script=setup_script(48.0, -56.0, 3.0, 40.0) + ["OK_PLOT_HOVER " + h[0] for h in AREA_HOVERS]
-        + ["OK_PLOT_FRAME " + " ".join("X%d=%.2f Y%d=%.2f" % (i, p[0], i, p[1]) for i, p in enumerate(
-            (_area_pt(0, 0), _area_pt(200, 0), _area_pt(200, 100), _area_pt(0, 100)), 1)),
-           "SDCARD_PRINT_FILE FILENAME=plotter-hazir/ar.gcode",
-           "@TRY OK_PLOT_FRAME X1=60 Y1=20 X2=251 Y2=20 X3=200 Y3=90 X4=60 Y4=90", "@TRY OK_PLOT_HOVER X=nan",
-           "OK_PLOT_PEN FITTED=0", "@TRY OK_PLOT_HOVER DX=1", "OK_PLOT_PEN FITTED=1", "@TRY OK_PLOT_HOVER DX=1"],
+    # a table map without the part in front of the table (measured by hand): refused, not drawn in the air
+    "front_no_map": dict(
+        kind="front_no_map",
+        script=["OK_PLOT_MODE ENABLE=1 PEN=0 OFFSET_X=48 OFFSET_Y=-56 LIFT=3 FRONT=60", "G28", "BED_MESH_CALIBRATE PROFILE=plotter",
+                "OK_PLOT_JOG Z=60"] + setup_script(48.0, -56.0, 3.0, 40.0)[2:]
+        + ["@TRY _OK_PLOT_START LIFT=3 XMIN=60 YMIN=-20 XMAX=200 YMAX=200", "_OK_PLOT_START LIFT=3 XMIN=60 YMIN=0 XMAX=200 YMAX=200"],
     ),
-    # PAUSE in the middle of a line with the cutter lever pressed, then RESUME back into it
-    "lever_pause": dict(
-        kind="reach_limits", ox=48.0, oy=-56.0, lift=3.0, pen_z=40.0, tries=0,
-        strokes=LEVER, convert={"plotter-hazir/lp.gcode": LEVER_SRC}, pause_after="G1 X40.000 Y90.000",
-        script=setup_script(48.0, -56.0, 3.0, 40.0) + ["SDCARD_PRINT_FILE FILENAME=plotter-hazir/lp.gcode", "RESUME"],
-    ),
+    "zone_pause": _zone_pause(47.6, -55.4),
     # filament in the head: OK_PLOT_HOME cuts it cold, moves it nowhere, and the pen may press the lever afterwards
-    "cut_ace": _cut("ua", **ts.ACE(2)),
-    "cut_ace_off": _cut("uo", **dict(ts.ACE(2), ace_off=True)),
-    "cut_external": _cut("ue", filament=True),
-    "cut_hot_start": _cut("uh", filament=True, t_ext=215.0),
+    "cut_ace": _cut(**ts.ACE(2)),
+    "cut_ace_off": _cut(**dict(ts.ACE(2), ace_off=True)),
+    "cut_external": _cut(filament=True),
+    "cut_hot_start": _cut(filament=True, t_ext=215.0),
     "cut_then_print": dict(kind="cut_then_print", files={"a.gcode": ts.G()}, script=[
         "OK_PLOT_MODE ENABLE=1 PEN=0", "OK_PLOT_HOME", "OK_PLOT_MODE ENABLE=0",
         "SDCARD_PRINT_FILE FILENAME=a.gcode"], **ts.ACE(0)),
     "lever_refused_filament": dict(
-        kind="lever_refused_filament",
+        kind="sheets", ox=48.0, oy=-56.0, lift=3.0, pen_z=40.0,
         script=setup_script(48.0, -56.0, 3.0, 40.0)[:1] + ["G28", "BED_MESH_CALIBRATE PROFILE=plotter", "OK_PLOT_JOG Z=60"]
         + setup_script(48.0, -56.0, 3.0, 40.0)[2:] + [
-            "@FILAMENT 1", "@TRY OK_PLOT_FRAME XMIN=47 YMIN=20 XMAX=200 YMAX=200",
-            "@TRY _OK_PLOT_START LIFT=3 XMIN=47 YMIN=20 XMAX=200 YMAX=200",
+            "@FILAMENT 1", ("@TRY OK_PLOT_FRAME XMIN=47 YMIN=20 XMAX=200 YMAX=200", "filament is not cut"),
+            ("@TRY OK_PLOT_FRAME X1=60 Y1=20 X2=200 Y2=20 X3=200 Y3=90 X4=47 Y4=90", "filament is not cut"),
+            ("@TRY _OK_PLOT_START LIFT=3 XMIN=47 YMIN=20 XMAX=200 YMAX=200", "filament is not cut"),
+            ("OK_PLOT_HOVER X=-400", (0.0, 183.0)), ("OK_PLOT_HOVER DX=-1 DY=-10", (0.0, 173.0)),
+            ("OK_PLOT_HOVER X=400", (278.45, 173.0)), ("OK_PLOT_GOTO_ZERO X=30 Y=117", (0.0, 173.0)),
             "OK_PLOT_FRAME XMIN=48 YMIN=20 XMAX=200 YMAX=200"],
     ),
     "measure_refused_with_pen": dict(
@@ -578,14 +698,16 @@ for _name, _patch in (("plot_curved_bed", None), ("plot_curved_bed_nomesh", ("ZF
     )
 
 # ------------------------------------------------------------------ runner
-def run_one(name, sc, tree, base, K, cfg_override=None):
+def run_one(name, sc, tree, base, K, cfg_override=None, pc=None):
     W = os.path.join(base, name); os.makedirs(W + "/gcodes", exist_ok=True)
     sc = dict(sc)
     sc_patch = sc.get("cfg_patch")
     files = dict(sc.get("files", {}))
-    script = list(sc.get("script", []))
+    script = [l if isinstance(l, str) else l[0] for l in sc.get("script", [])]
+    pc = pc or load_converter(tree)
+    events = []
     if sc["kind"] == "e2e":
-        gcode_txt, res = _convert_e2e(tree, W, sc["e2e_tag"], sc["src"], sc["ox"], sc["oy"], sc["lift"])
+        gcode_txt, res, _ = _convert_e2e(pc, W, sc["e2e_tag"], sc["src"], sc["ox"], sc["oy"], sc["lift"], sc["placement"])
         rel = "plotter-hazir/%s.gcode" % sc["e2e_tag"]
         files[rel] = gcode_txt
         pmin, pmax = res["min"], res["max"]
@@ -593,14 +715,20 @@ def run_one(name, sc, tree, base, K, cfg_override=None):
             "OK_PLOT_FRAME XMIN=%.2f YMIN=%.2f XMAX=%.2f YMAX=%.2f" % (pmin[0], pmin[1], pmax[0], pmax[1]),
             'SDCARD_PRINT_FILE FILENAME="%s"' % rel,
         ]
-    for rel, src in sc.get("convert", {}).items():
-        text, _ = _convert_e2e(tree, W, "conv", src, sc["ox"], sc["oy"], sc["lift"], placement="center" if sc.get("rect") else "file", rect=sc.get("rect"))
-        if sc.get("pause_after"):
-            i = text.index("\n", text.index(sc["pause_after"])) + 1
+    names = {}
+    for n, j in sc.get("jobs", {}).items():
+        text, res, seen = _convert_e2e(pc, W, n, job_src(j), sc["ox"], sc["oy"], sc["lift"], paper=j["sheet"])
+        for line in j.get("pause_after", []):
+            i = text.index("\n", text.index(line)) + 1
             text = text[:i] + "PAUSE\n" + text[i:]
-        files[rel] = text
-    skip = ("rect", "hovers", "convert", "pause_after", "tries", "ace_off", "kind", "files", "ox", "oy", "lift", "pen_z", "pen_z_new", "z_adjust",
-            "strokes", "strokes_list", "ace", "sv", "leviq", "e2e_tag", "src",
+        files["plotter-hazir/%s.gcode" % n] = text
+        events.append(dict(k="converted", t=0, m=[], n=n, res=res))
+        for key, corners in ((n, res["corners"]), (n + "_sheet", seen)):
+            names[key] = " ".join("X%d=%.2f Y%d=%.2f" % (i, q[0], i, q[1]) for i, q in enumerate(corners, 1))
+    if names:
+        script = [l.format(**names) for l in script]
+    skip = ("jobs", "zones", "placement", "ace_off", "kind", "files", "ox", "oy", "lift", "pen_z", "pen_z_new", "z_adjust",
+            "strokes", "strokes_list", "saved_z", "states", "ace", "sv", "leviq", "e2e_tag", "src",
             "restarts", "state_init", "pen_init", "pen_blocked", "why", "delta", "cfg_patch")
     job = {k: v for k, v in sc.items() if k not in skip}
     job["script"] = script = (["SET_PIN PIN=ACE_Pro VALUE=0"] if sc.get("ace_off") else []) + script
@@ -649,7 +777,6 @@ def run_one(name, sc, tree, base, K, cfg_override=None):
            "-E", "PYTHONHOME=" + ts.PYROOT + "/usr", "-E", "PYTHONPYCACHEPREFIX=" + base + "/_pyc",
            "-E", "PYTHONPATH=" + ts.VK + "/lib/python3.11/site-packages:" + HERE,
            ts.PYROOT + "/usr/bin/python3.11", HERE + "/sim_klippy.py", W + "/job.json"]
-    events = []
     for run, lines in enumerate([script] + sc.get("restarts", [])):
         if run:
             events.append(dict(k="restart", t=0, m=[]))
@@ -689,10 +816,6 @@ def check_draw_phase(mvs, ox, oy, lift, pen_z, bfn, strokes, bad, N, tag="", all
     reached = [False] * len(segs)
     for m in mvs:
         ax, ay, az = m["a"][:3]; bx, by, bz = m["b"][:3]
-        if max(ax, bx) > 250.01 and max(ax + ox, bx + ox) <= 250.01:
-            bad.append("%smove entered chute side X=%.2f" % (tag, max(ax, bx)))
-        if min(ax, bx) < -15.01:
-            bad.append("%smove past the cutter position X=%.2f" % (tag, min(ax, bx)))
         xy = math.hypot(bx - ax, by - ay)
         if xy < 1e-4:
             continue
@@ -740,19 +863,19 @@ def check_draw_phase(mvs, ox, oy, lift, pen_z, bfn, strokes, bad, N, tag="", all
 def check_e2e_geometry(tag, mvs, ox, oy, lift, pen_z, bfn, bad, N):
     """Compare executed pen-tip path against geometry computed independently from source coordinates."""
     if tag == "gcodetools":
-        # Source bbox [0..80] x [0..30] on X145 (A4 at the right edge), Y [0..235] -> shift (+105, +102.5)
-        rect = [((105.0, 102.5), (145.0, 102.5)), ((145.0, 102.5), (145.0, 132.5)),
-                ((145.0, 132.5), (105.0, 132.5)), ((105.0, 132.5), (105.0, 102.5))]
-        cx, cy, rad = 170.0, 117.5, 15.0
+        # Source bbox [0..80] x [0..30] in the middle of the A4 sheet (X145 Y148.5) -> shift (+105, +133.5)
+        rect = [((105.0, 133.5), (145.0, 133.5)), ((145.0, 133.5), (145.0, 163.5)),
+                ((145.0, 163.5), (105.0, 163.5)), ((105.0, 163.5), (105.0, 133.5))]
+        cx, cy, rad = 170.0, 148.5, 15.0
         dist_fn = lambda x, y: min(min(pt_seg_dist(x, y, a, b) for a, b in rect),
                                    abs(math.hypot(x - cx, y - cy) - rad))
         exp_len = 2.0 * (40.0 + 30.0) + 2.0 * math.pi * rad
         len_tol = 1.0
     else:
-        # Source bbox [10..70] x [10..50] on X145, Y [0..235] -> shift (+105, +87.5)
-        segs = [((115.0, 97.5), (175.0, 97.5)), ((175.0, 97.5), (175.0, 137.5)),
-                ((175.0, 137.5), (115.0, 137.5)), ((115.0, 137.5), (115.0, 97.5)),
-                ((125.0, 107.5), (165.0, 127.5))]
+        # Drawn where it is on the A4 sheet, whose left front corner is at X40 Y0
+        segs = [((50.0, 10.0), (110.0, 10.0)), ((110.0, 10.0), (110.0, 50.0)),
+                ((110.0, 50.0), (50.0, 50.0)), ((50.0, 50.0), (50.0, 10.0)),
+                ((60.0, 20.0), (100.0, 40.0))]
         dist_fn = lambda x, y: min(pt_seg_dist(x, y, a, b) for a, b in segs)
         exp_len = 2.0 * (60.0 + 40.0) + math.hypot(40.0, 20.0)
         len_tol = 0.5
@@ -828,10 +951,8 @@ def check_pause_lift_before_xy(ev, pause_idx, pen_z, bfn, ox, oy, bad):
             clr = min((az - pen_z) - bfn(ax + ox, ay + oy), (bz - pen_z) - bfn(bx + ox, by + oy))
             if not lifted or clr < 19.9:
                 bad.append("PAUSE moved XY before pen lifted >=20mm (clearance=%.2f)" % clr)
-            if max(ax, bx) > 250.01:
-                bad.append("PAUSE moved X toward chute: %.1f" % max(ax, bx))
-            if min(ax, bx) < -19.5:
-                bad.append("PAUSE moved X toward cutter: %.1f" % min(ax, bx))
+            if abs(bx - ax) > 1e-4 and (ax > -0.01 or bx > 0.01):
+                bad.append("PAUSE moved X, and not just off the cutter lever: %.2f -> %.2f" % (ax, bx))
     if not lifted:
         bad.append("PAUSE never lifted pen >= 20 mm")
 
@@ -841,6 +962,8 @@ def check(name, ev, sc):
     errs = [x for x in ev if x["k"] == "error"]
     kind = sc["kind"]
     bfn = bed_fn(sc)
+    if any("out of range" in x.get("s", "") for x in ev if x["k"] in ("msg", "error", "try")):
+        bad.append("Klipper refused a move: out of range")
 
     if kind in ("plot", "plot_pause", "plot_runout"):
         if not end or not end[0]["ok"]:
@@ -993,13 +1116,21 @@ def check(name, ev, sc):
             # Sheet 2 must carry forward the live Z_ADJUST from Sheet 1!
             check_draw_phase([x for x in ev[runs[1][0]:runs[1][1]] if x["k"] == "mv"],
                              sc["ox"], sc["oy"], sc["lift"], L + z_adj, bfn, sc["strokes_list"][1], bad, N, tag="s2_")
-        if abs(end[0]["plot"]["pen_z"] - (sc["pen_z"] + z_adj)) > 0.02:
-            bad.append("pen_z=%.3f did not persist Z_ADJUST=%.2f (want %.3f)" % (end[0]["plot"]["pen_z"], z_adj, sc["pen_z"] + z_adj))
-        if abs(end[0]["origin"][2]) > 0.01:
+        pen_z = next((x for x in ev if x["k"] == "vars"), end[0])["plot"]["pen_z"]
+        if abs(pen_z - (sc["pen_z"] + z_adj)) > 0.02:
+            bad.append("pen_z=%.3f did not persist Z_ADJUST=%.2f (want %.3f)" % (pen_z, z_adj, sc["pen_z"] + z_adj))
+        if abs(end[0]["origin"][2] - sc.get("saved_z", 0.0)) > 0.001:
             bad.append("gcode Z offset leaked after plot end: %s" % end[0]["origin"])
         st = [x["s"] for x in ev if x["k"] == "state"]
-        if st != ["complete", "complete"]:
+        if st != sc.get("states", ["complete", "complete"]):
             bad.append("two sheets states: %s" % st)
+        taps = [i for i, x in enumerate(ev) if x["k"] == "tap"]
+        if len(taps) != len([l for l in sc["script"] if l.startswith("@TAP ")]):
+            bad.append("%d taps during a macro" % len(taps))
+        for i in taps:
+            ran = next((x["t"] for x in ev[i:] if x["k"] == "macro" and x["n"] == ev[i]["cmd"].split()[0]), 0.0)
+            if ran < ev[i]["t"] + 1.0:
+                bad.append("%s at %.1f s did not have to wait (ran at %.1f s)" % (ev[i]["cmd"], ev[i]["t"], ran))
 
     elif kind == "print_file_refused":
         if not end or not end[0]["ok"]:
@@ -1118,8 +1249,14 @@ def check(name, ev, sc):
         want_pen_z = sc.get("pen_z_new", sc["pen_z"]) + sc["delta"]
         if abs(end[0]["plot"]["pen_z"] - want_pen_z) > 0.02:
             bad.append("pen_z=%.3f != expected %.3f after pause" % (end[0]["plot"]["pen_z"], want_pen_z))
+        want_zero_z = want_pen_z - sc["delta"]  # the screen shows the adjustment from here, also after the pause
+        if abs(end[0]["plot"]["zero_z"] - want_zero_z) > 0.02:
+            bad.append("zero_z=%.3f != expected %.3f after pause" % (end[0]["plot"]["zero_z"], want_zero_z))
         if abs(end[0]["origin"][2]) > 0.01:
             bad.append("gcode Z offset leaked: %s" % end[0]["origin"])
+        for x in ev:
+            if x["k"] == "try" and (x["ok"] or "0.5 mm" not in x["s"]):
+                bad.append("nozzle nearer than 0.5 mm must be refused: %s" % x["cmd"])
         if kind == "plot_adjust":
             s, e = slice_plot_runs(ev)[0]
             p_idx = next(i for i in range(s, e) if ev[i]["k"] == "macro" and ev[i]["n"] == "PAUSE")
@@ -1147,67 +1284,37 @@ def check(name, ev, sc):
         if not xy or N["low_xy_z"] < 79.9:
             bad.append("a freshly fitted pen was moved with the nozzle at Z=%.1f" % N["low_xy_z"])
 
-    elif kind == "reach_limits":
+    elif kind == "sheets":
         if not end or not end[0]["ok"]:
-            return ["simulation failed: " + str([x["s"] for x in errs])], N
+            return ["simulation failed: " + str([x["s"] for x in errs])] + bad, N
         check_no_heat_no_e(ev, bad)
-        fit = next(i for i, x in enumerate(ev) if x["k"] == "macro" and x["n"] == "OK_PLOT_PEN")
-        pts = [m[p] for m in ev[fit:] if m["k"] == "mv" for p in "ab"]
-        N["head"] = [round(f(p[k] for p in pts), 1) for k in (0, 1) for f in (min, max)]
-        if N["head"][0] < -15.05 or N["head"][1] > 248.05 or N["head"][2] < -4.05 or N["head"][3] > 260.05:
-            bad.append("head left its range with the pen fitted: %s" % N["head"])
-        if max(p[0] for p in pts) + sc["ox"] > 250.05:
-            bad.append("pen at X%.1f, right of the table" % (max(p[0] for p in pts) + sc["ox"]))
-        L = pen_lengths_at_zero(ev, bfn, sc["ox"], sc["oy"])[0]
-        s, e = slice_plot_runs(ev)[0]
-        # the last 3 mm at the table edge are not measured: +/-0.03 mm still holds for every point, not for the spread
-        check_draw_phase([x for x in ev[s:e] if x["k"] == "mv"], sc["ox"], sc["oy"], sc["lift"], L, bfn, sc["strokes"], bad, N,
-                         max_spread=0.05)
-        check_lever(ev, bad, N)
-        for x, moved in tried(ev):
-            if x["ok"] or moved:
-                bad.append("must be refused without moving: %s" % x["cmd"])
-        N["refused"] = len(tried(ev))
-        if N["refused"] != sc.get("tries", 8):
-            bad.append("expected %d refusals" % sc.get("tries", 8))
-        pr = [x for x in ev if x["k"] == "probe"]
-        if min(p["y"] for p in pr) > 3.01 or max(p["x"] for p in pr) < 246.99:
-            bad.append("table not measured up to the front and right edges")
+        check_sheets(ev, sc, bfn, bad, N)
+        if end[0]["plot"]["in_plot"] or max(abs(v) for v in end[0]["origin"][:3]) > 0.01:
+            bad.append("offset of the drawing not taken back: %s" % end[0]["origin"])
+        if name.startswith("reach_limits"):
+            pr = [x for x in ev if x["k"] == "probe"]
+            if min(q["y"] for q in pr) > 3.01 or max(q["x"] for q in pr) < 246.99:
+                bad.append("table not measured up to the front and right edges")
+        if name == "front_shelf":
+            on, off, left = [x["plot"] for x in ev if x["k"] == "vars"]
+            N["accel"] = max(m["acc"] for m in ev[script_at(ev, "OK_PLOT_PEN FITTED=1"):script_at(ev, "OK_PLOT_MODE FRONT=0")]
+                             if m["k"] == "mv")
+            N["accel_after"] = [m for m in ev if m["k"] == "mv"][-1]["acc"]
+            if N["accel"] > 2000.1 or N["accel_after"] < 10000.0:
+                bad.append("acceleration on the loose board %.0f, afterwards %.0f mm/s2" % (N["accel"], N["accel_after"]))
+            if abs(end[0]["speed"] - 1.5) > 0.001:
+                bad.append("speed factor after the mode %.2f, not 1.50" % end[0]["speed"])
+            if [float(v["front"]) for v in (on, off, left)] != [60.0, 0.0, 0.0]:
+                bad.append("front not kept or not taken back: %s" % [v["front"] for v in (on, off, left)])
+            if not on["zero_valid"] or off["zero_valid"]:
+                bad.append("the pen zero must be lost when the paper height changes, and only then")
 
-    elif kind == "area_fit":
+    elif kind == "front_no_map":
         if not end or not end[0]["ok"]:
             return ["simulation failed: " + str([x["s"] for x in errs])], N
-        check_no_heat_no_e(ev, bad)
-        fit = next(i for i, x in enumerate(ev) if x["k"] == "macro" and x["n"] == "OK_PLOT_PEN")
-        L = pen_lengths_at_zero(ev, bfn, sc["ox"], sc["oy"])[0]
-        starts = [i for i, x in enumerate(ev) if x["k"] == "script" and x["s"].startswith("OK_PLOT_HOVER")]
-        frame = next(i for i, x in enumerate(ev) if x["k"] == "script" and x["s"].startswith("OK_PLOT_FRAME"))
-        s, e = slice_plot_runs(ev)[0]
-        for a, b, (cmd, want) in zip(starts, starts[1:] + [frame], sc["hovers"]):
-            mv = [x for x in ev[a:b] if x["k"] == "mv"]
-            if math.hypot(mv[-1]["b"][0] - want[0], mv[-1]["b"][1] - want[1]) > 0.01:
-                bad.append("OK_PLOT_HOVER %s ended at %s, not %s" % (cmd, mv[-1]["b"][:2], want))
-        fr = [x for x in ev[frame:s] if x["k"] == "mv"]
-        rect = [_area_pt(*p) for p in ((0, 0), (200, 0), (200, 100), (0, 100))]
-        seen = set()
-        for m in [x for i in starts[:1] for x in ev[i:s] if x["k"] == "mv"]:
-            for p in "ab":
-                clr = m[p][2] - L - bfn(m[p][0] + sc["ox"], m[p][1] + sc["oy"])
-                if clr < sc["lift"] - 0.06:
-                    bad.append("pen only %.2f mm over the paper while showing the area" % clr)
-        for m in fr:
-            q = (m["b"][0] + sc["ox"], m["b"][1] + sc["oy"])
-            if min(pt_seg_dist(q[0], q[1], a, b) for a, b in zip(rect, rect[1:] + rect[:1])) < 0.02:
-                seen |= {i for i, c in enumerate(rect) if math.dist(c, q) < 0.02}
-        if seen != {0, 1, 2, 3}:
-            bad.append("frame corners visited: %s" % sorted(seen))
-        check_draw_phase([x for x in ev[s:e] if x["k"] == "mv"], sc["ox"], sc["oy"], sc["lift"], L, bfn, sc["strokes"], bad, N,
-                         max_spread=0.05)
-        check_lever(ev[fit:], bad, N)
-        for x, moved in tried(ev):
-            if x["ok"] or moved:
-                bad.append("must be refused without moving: %s" % x["cmd"])
-        N["refused"] = len(tried(ev))
+        t = tried(ev)
+        if len(t) != 1 or t[0][0]["ok"] or t[0][1] or "no height map" not in str(t[0][0]):
+            bad.append("drawing in front of the table without a map must be refused: %s" % (t,))
 
     elif kind in ("cut", "cut_then_print"):
         if not end or not end[0]["ok"]:
@@ -1242,14 +1349,7 @@ def check(name, ev, sc):
             s, e = slice_plot_runs(ev)[0]
             check_no_heat_no_e(ev, bad)
             check_draw_phase([x for x in ev[s:e] if x["k"] == "mv"], sc["ox"], sc["oy"], sc["lift"], L, bfn, sc["strokes"], bad, N)
-            check_lever(ev[fit:], bad, N)
-
-    elif kind == "lever_refused_filament":
-        if not end or not end[0]["ok"]:
-            return ["simulation failed: " + str([x["s"] for x in errs])], N
-        t = tried(ev)
-        if len(t) != 2 or any(x["ok"] or moved or "filament" not in x["s"] for x, moved in t):
-            bad.append("the lever must be refused with filament in the head: %s" % t)
+            check_head(ev[fit:], sc["ox"], ("left",), bad, N)
 
     elif kind in ("offset_measure", "measure_refused_with_pen", "measure_invalid"):
         if not end or not end[0]["ok"]:
@@ -1260,18 +1360,110 @@ def check(name, ev, sc):
 
     return sorted(set(bad)), N
 
-def check_lever(ev, bad, N):
-    """with a pen fitted the head goes deeper into the cutter lever at 10 mm/s at most, like CUT_TIP"""
-    v = [(m["v"], m["a"][0], m["b"][0]) for m in ev if m["k"] == "mv" and m["b"][0] < -0.01 and m["b"][0] < m["a"][0] - 1e-4]
-    N["lever_x"] = min([x[2] for x in v] + [0.0]); N["lever_v"] = max([x[0] for x in v] + [0.0])
-    if not v:
-        bad.append("lever zone never entered")
-    for s, a, b in v:
-        if s > 10.05 or a > 0.01:
-            bad.append("lever pressed at %.1f mm/s, X%.2f -> X%.2f" % (s, a, b))
-    rest = [m for m in ev if m["k"] == "mv"][-1]
-    if rest["b"][0] < -0.01:
-        bad.append("head parked on the cutter lever X=%.2f" % rest["b"][0])
+def slow_x(m, ox):
+    """the move goes deeper into the cutter lever (nozzle left of X0) or away from the table (pen right of X250)"""
+    dx = m["b"][0] - m["a"][0]
+    return (dx < -1e-3 and m["b"][0] < -0.01) or (dx > 1e-3 and m["b"][0] + ox > 250.01)
+
+def check_head(ev, ox, zones, bad, N):
+    """with a pen fitted: inside the axis limits, and at 10 mm/s along X at most deeper into the slow zones"""
+    mv = [m for m in ev if m["k"] == "mv"]
+    N["head"] = [round(f(m[p][k] for m in mv for p in "ab"), 2) for k in (0, 1) for f in (min, max)]
+    if N["head"][0] < -19.46 or N["head"][1] > 278.46 or N["head"][2] < -5.96 or N["head"][3] > 259.96:
+        bad.append("head closer than 0.05 mm to an axis limit: %s" % N["head"])
+    seen = set()
+    for m in mv:
+        if slow_x(m, ox):
+            seen.add("left" if m["b"][0] < 0 else "right")
+            v = m["v"] * abs(m["b"][0] - m["a"][0]) / math.dist(m["a"][:3], m["b"][:3])
+            N["slow_v"] = max(N.get("slow_v", 0.0), round(v, 2))
+            if v > 10.05:
+                bad.append("X%.2f -> X%.2f at %.1f mm/s along X" % (m["a"][0], m["b"][0], v))
+    if not seen.issuperset(zones):
+        bad.append("slow zones entered: %s, want %s" % (sorted(seen), zones))
+
+def check_frame(cmd, mv, ox, oy, L, lift, bfn, bad):
+    """pen lifted along the four sides in order, at 60 mm/s wherever the slow zones allow it, not left on the cutter lever"""
+    v = {k: float(x) for k, x in re.findall(r"(\w+)=(\S+)", cmd)}
+    c = ([(v["X%d" % i], v["Y%d" % i]) for i in (1, 2, 3, 4)] if "X1" in v else
+         [(v["XMIN"], v["YMIN"]), (v["XMAX"], v["YMIN"]), (v["XMAX"], v["YMAX"]), (v["XMIN"], v["YMAX"])])
+    pen = lambda q: (q[0] + ox, q[1] + oy)
+    i = next((i for i, m in enumerate(mv) if math.dist(pen(m["b"]), c[0]) < 0.02), len(mv)) + 1
+    for a, b in zip(c, c[1:] + c[:1]):
+        side = []
+        while i < len(mv) and not (side and math.dist(pen(side[-1]["b"]), b) < 0.02):
+            side.append(mv[i]); i += 1
+        if not side or math.dist(pen(side[-1]["b"]), b) > 0.02 or any(pt_seg_dist(*pen(m["b"]), a, b) > 0.02 for m in side):
+            bad.append("frame left its side %s -> %s" % (a, b))
+            return
+        for slow in (False, True):
+            part = [m for m in side if slow_x(m, ox) == slow and math.dist(m["a"][:2], m["b"][:2]) > 1e-3]
+            want = min(60.0, 10.0 * math.dist(a, b) / abs(b[0] - a[0])) if slow and part else 60.0
+            fast = max([m["v"] for m in part] + [0.0])
+            if fast > want + 0.1 or (sum(math.dist(m["a"][:2], m["b"][:2]) for m in part) > 10.0 and fast < want - 0.5):
+                bad.append("frame side %s -> %s at %.1f mm/s, want %.1f" % (a, b, fast, want))
+    rest = mv[-1]["b"]
+    if rest[0] < -0.002 or math.dist(rest[:2], (max(c[0][0] - ox, 0.0), c[0][1] - oy)) > 0.02:
+        bad.append("frame ended with the nozzle at %s" % rest[:2])
+    clr = rest[2] - L - bfn(*pen(rest))
+    if abs(clr - lift) > 0.06:
+        bad.append("frame ended %.2f mm over the paper" % clr)
+
+def check_sheets(ev, sc, bfn, bad, N):
+    """what every script line did, then the drawings against the lines they must have drawn"""
+    ox, oy, lift = sc["ox"], sc["oy"], sc["lift"]
+    lines = [(l, None) if isinstance(l, str) else l for l in sc["script"]]
+    lines = [l for l in lines if not l[0].startswith(("@FILAMENT", "@VARS"))]
+    at = [i for i, x in enumerate(ev) if x["k"] == "script"] + [len(ev)]
+    fit = script_at(ev, "OK_PLOT_PEN FITTED=1")
+    check_head(ev[fit:script_at(ev, "OK_PLOT_PEN FITTED=0", fit)], ox, sc.get("zones", ()), bad, N)
+    for (line, want), a, b in zip(lines, at, at[1:]):
+        mv = [x for x in ev[a:b] if x["k"] == "mv"]
+        head = next((x["b"] for x in reversed(ev[:b]) if x["k"] == "mv"), None)
+        if line.startswith("@TRY "):
+            t = next(x for x in ev[a:b] if x["k"] == "try")
+            if t["ok"] or mv or want not in t["s"]:
+                bad.append("must be refused without moving (%s): %s %s" % (want, line, t.get("s", "")[:120]))
+        elif want and math.dist(head[:2], want) > 0.01:
+            bad.append("%s ended at %s, not %s" % (line, head[:2], want))
+        if line.startswith(("OK_PLOT_HOVER", "OK_PLOT_FRAME")):
+            L = pen_lengths_at_zero(ev[:a], bfn, ox, oy)[-1]
+            low = min([m[q][2] - L - bfn(m[q][0] + ox, m[q][1] + oy) for m in mv for q in "ab"] or [lift])
+            if low < lift - 0.06:
+                bad.append("%s: pen only %.2f mm over the paper" % (line, low))
+        if line.startswith("OK_PLOT_FRAME"):
+            check_frame(ev[a]["s"], mv, ox, oy, L, lift, bfn, bad)
+        elif line.startswith(("SDCARD", "RESUME", "CANCEL")) and head[0] < -0.002:
+            bad.append("%s: head left on the cutter lever X%.2f" % (line, head[0]))
+    x0, y0, x1, y1 = reach(ox, oy)
+    L = pen_lengths_at_zero(ev, bfn, ox, oy)[0]
+    results = {x["n"]: x["res"] for x in ev if x["k"] == "converted"}
+    for (n, j), (s, e) in zip(sc.get("jobs", {}).items(), slice_plot_runs(ev)):
+        res, draw = results[n], j["draw"]
+        if draw is None:
+            c = res["corners"]
+            q = [u for st in j["strokes"] for u in st]
+            u0, v0, u1, v1 = (f(p[k] for p in q) for f, k in ((min, 0), (min, 1), (max, 0), (max, 1)))
+            draw = [[tuple(c[0][k] + (u - u0) / (u1 - u0) * (c[1][k] - c[0][k]) + (v - v0) / (v1 - v0) * (c[3][k] - c[0][k])
+                           for k in (0, 1)) for u, v in st] for st in j["strokes"]]
+            sx, sy, deg = j["sheet"]
+            for x, y in c:                          # back onto the page: 1.5 mm inside the sheet
+                (u, v), = on_bed((0.0, 0.0, -deg), [[(x - sx, y - sy)]])[0]
+                if not (1.49 < u < 208.51 and 1.49 < v < 295.51 and x0 - 0.01 < x < x1 + 0.01 and y0 - 0.01 < y < y1 + 0.01):
+                    bad.append("%s: corner %.2f %.2f off the paper or out of reach" % (n, x, y))
+            N[n + "_scale"] = res["scale"]
+            if not 0.5 < res["scale"] < 0.99:
+                bad.append("%s: scale %s" % (n, res["scale"]))
+        elif res["scale"] != 1.0 or res["placed"] != "page":
+            bad.append("%s: not drawn where it is on the page: %s" % (n, res))
+        # the last 3 mm at the table edge are not measured: +/-0.03 mm still holds for every point, not for the spread
+        check_draw_phase([x for x in ev[s:e] if x["k"] == "mv"], ox, oy, lift, L, bfn, draw, bad, N, tag=n + "_", max_spread=0.05)
+        for i in [i for i in range(s, e) if ev[i]["k"] == "macro" and ev[i]["n"] == "_OK_PLOT_PAUSE"]:
+            i = next(k for k in range(i, e) if ev[k]["k"] == "macro" and ev[k]["n"] == "OK_PLOT_PRESENT")
+            check_pause_lift_before_xy(ev[:e], i, L, bfn, ox, oy, bad)
+    done = [x["s"] for x in ev if x["k"] == "state"].count("complete")
+    if done != sum(1 for j in sc.get("jobs", {}).values() if not j.get("cancelled")):
+        bad.append("%d drawings completed" % done)
 
 def check_curved(ev, sc, bfn, bad, N):
     """pen tip against the curved table, sampled along every executed move"""
@@ -1528,7 +1720,8 @@ def check_guards(kind, ev, sc, bad, N):
 def run_mutations(tree, base, K):
     """Remove each safety feature on its own and confirm the matching scenario FAILS."""
     src = {"cfg": open(tree + "/open-kobra/config/open_kobra_homing.cfg", encoding="utf8").read(),
-           "py": open(tree + "/leviq3-klipper/leviq3.py", encoding="utf8").read()}
+           "py": open(tree + "/leviq3-klipper/leviq3.py", encoding="utf8").read(),
+           "conv": open(tree + "/kobra-screen/kobra_screen/plot_convert.py", encoding="utf8").read()}
     def sub(pattern, repl):
         return lambda s: re.sub(pattern, repl, s)
     def cut(old, new):
@@ -1548,11 +1741,18 @@ def run_mutations(tree, base, K):
         ("strip_delete_safe", "pen_state_undeletable", "py", cut("self._mark_pen_fitted()    # not stored: stay on the safe side", "pass")),
         ("strip_probe_guard", "probe_cmds_refused", "py", cut("self._guard_command(name, self._refuse_pen)", "pass")),
         ("strip_heat_guard", "heat_refused_in_mode", "py", cut("self._guard_command(name, self._refuse_heat(param))", "pass")),
+        ("strip_resume_outside", "pause_outside", "cfg",
+         cut("{% if (st.in_plot|int) != 0 %}\n        SET_GCODE_OFFSET X={", "{% if true %}\n        SET_GCODE_OFFSET X={")),
         ("strip_exit_guard", "exit_refused_with_pen", "cfg",
          sub(r'\{ action_raise_error\("OK_PLOT_MODE refused: pen fitted[^\n]*', "")),
+        ("strip_adjust_outside", "adjust_outside", "cfg",
+         cut("{% if (st.in_plot|int) != 0 %}\n      {% if dz < 0.0", "{% if true %}\n      {% if false")),
+        ("strip_adjust_limit", "adjust_limit", "cfg", cut("{% if dz < 0.0 and", "{% if false and")),
         ("strip_resume_adjust", "pause_z_adjust", "cfg", cut("{% set pz_new = origin if", "{% set pz_new = pz if")),
         ("strip_zero_offset", "pause_new_zero", "cfg",
          cut("SET_GCODE_OFFSET Z={'%.4f' % pz} MOVE=0", "")),
+        ("strip_zero_z_start", "pause_z_adjust", "cfg", cut("VARIABLE=zero_z VALUE={'%.4f' % (st.pen_z|float)}", "VARIABLE=zero_z VALUE=0")),
+        ("strip_zero_z_new", "pause_new_zero", "cfg", cut("VARIABLE=zero_z VALUE={'%.4f' % pz}", "VARIABLE=zero_z VALUE=0")),
         ("strip_adjust_bound", "pause_offset_reset", "cfg", cut("(origin - pz)|abs <= 2.0", "true")),
         ("strip_measure_guard", "measure_refused_with_pen", "cfg",
          sub(r'\{ action_raise_error\("OK_PLOT_(MEASURE_\w+|NUDGE) refused: pen fitted[^\n]*', "")),
@@ -1560,21 +1760,45 @@ def run_mutations(tree, base, K):
          sub(r"(\[gcode_macro G28\][\s\S]*?)SET_GCODE_VARIABLE MACRO=_OK_PLOT VARIABLE=mark_valid VALUE=0", r"\1")),
         ("strip_m84_unmark", "measure_invalid", "py", cut("'stepper_enable:motor_off'", "'leviq3:unused'")),
         ("strip_lever_speed", "reach_limits", "cfg", cut("variable_lever_f: 600", "variable_lever_f: 6000")),
-        ("strip_lever_exit", "lever_pause", "cfg", cut("{% if 'x' in homed and pos.x|float < -0.01 %}", "{% if false %}")),
-        ("strip_hover_lever", "area_fit", "cfg", cut("{% if tx < -0.01 and tx < x - 0.01 %}", "{% if false %}")),
-        ("strip_hover_limit", "area_fit", "cfg", cut("{% set tx = [[wx, x_min]|max, x_max]|min %}", "{% set tx = wx %}")),
-        ("strip_frame_lever", "area_fit", "cfg", cut("F{st.lever_f if p[0] < -0.01 and p[0] < ns.x - 0.01 else f}", "F{f}")),
+        ("strip_speed_mode", "reach_limits", "cfg", cut("M106 S0\n        M220 S100\n", "M106 S0\n")),
+        ("strip_speed_back", "front_shelf", "cfg", sub(r"\n[^\n]*M220 S\{[^\n]*", "")),
+        ("strip_speed_back_off", "front_shelf", "cfg", cut("{% if was_active %}\n        M220", "{% if true %}\n        M220")),
+        ("strip_speed_start", "reach_limits", "cfg", cut("M106 S0\n    M220 S100\n", "M106 S0\n")),
+        ("strip_slow_left", "reach_limits", "cfg", cut("(dx < -0.001 and x + dx < -0.01) or ", "")),
+        ("strip_slow_right", "reach_limits", "cfg", cut(" or (dx > 0.001 and x + dx > right + 0.01)", "")),
+        ("strip_slow_along", "sheet_tilted_right", "cfg", cut(" * (dx * dx + dy * dy) ** 0.5 / (dx|abs)", "")),
+        ("strip_slow_resume", "zone_pause", "cfg",
+         cut("_OK_PLOT_GO X={'%.3f' % (px + origin.x|float)} Y={'%.3f' % (py + origin.y|float)} F=6000",
+             "G1 X{'%.3f' % px} Y{'%.3f' % py} F6000")),
+        ("strip_slow_convert", "reach_limits", "conv", cut("SLOW_X_MM_S = 10.0", "SLOW_X_MM_S = 150.0")),
+        ("strip_lever_exit", "zone_pause", "cfg", cut("{% if 'x' in homed and pos.x|float < -0.01 %}", "{% if false %}")),
+        ("strip_frame_park", "reach_limits", "cfg", cut("{% if pts[0][0] < -0.01 %}", "{% if false %}")),
+        ("strip_hover_limit", "reach_limits", "cfg",
+         cut("{% set tx = [[wx, x_min]|max, hi.x|float - 0.05]|min %}", "{% set tx = wx %}")),
+        ("strip_frame_limit", "reach_limits", "cfg", sub(r"\{% if not \(tx0 >= [^%]*%\}", "{% if false %}")),
+        ("strip_start_limit", "reach_limits", "cfg", sub(r"\{% if not \(bx0 >= [^%]*%\}", "{% if false %}")),
+        ("strip_mark_limit", "reach_limits", "cfg", sub(r"\{% if not \(cx - 5.0 >= [^%]*%\}", "{% if false %}")),
+        ("strip_hover_gap", "reach_limits", "cfg", sub(r" [+-] 0\.05\b", "")),
+        ("strip_check_gap", "reach_limits", "cfg", sub(r" [+-] 0\.04\b", "")),
+        ("strip_convert_gap", "sheet_tilted_left", "conv", cut("AXIS_GAP = 0.05", "AXIS_GAP = 0.0")),
         ("strip_cut", "cut_external", "cfg", cut("    _OK_PLOT_CUT\n", "")),
         ("strip_cut_only", "cut_external", "cfg", cut("_OK_CUT_TIP_EXEC PULL=0", "_OK_CUT_TIP_EXEC")),
         ("strip_cut_known", "cut_external", "cfg", cut("VARIABLE=filament_cut VALUE=1", "VARIABLE=filament_cut VALUE=0")),
         ("strip_lever_filament", "lever_refused_filament", "cfg", cut("(st.filament_cut|int) == 0", "false")),
         ("strip_edge_mesh", "reach_limits", "cfg", cut(" MESH_MIN=15,3 MESH_MAX=247,235", "")),
+        ("strip_front_mesh", "front_shelf", "cfg", cut("      LEVIQ_PLOT_MESH\n", "")),
+        ("strip_front_slope", "front_shelf", "py", cut("[z - n * slope for z in rows[0]]", "list(rows[0])")),
+        ("strip_front_save", "front_shelf", "py", cut("bed_mesh.pmgr.save_profile('plotter')", "pass")),
+        ("strip_front_accel", "front_shelf", "cfg", cut("SET_VELOCITY_LIMIT ACCEL=2000 SQUARE_CORNER_VELOCITY=5", "")),
+        ("strip_front_restore", "front_shelf", "cfg", cut("      _OK_PLOT_FRONT FRONT=0\n", "")),
+        ("strip_front_zero", "front_shelf", "cfg", sub(r"(would drive the pen into them\n)[^\n]*\n", r"\1")),
+        ("strip_front_map", "front_no_map", "cfg", cut("{% if params.YMIN|float < -0.01 and not", "{% if false and not")),
         ("strip_refit_lift", "measure_refit_low", "cfg", cut("{% if fitted == 1 and low %}", "{% if false %}")),
     ]
     def one_mut(item):
         label, sc_name, what, fn = item
         sc = dict(SCENARIOS[sc_name])
-        cfg_p, k_dir = None, K
+        cfg_p, k_dir, pc = None, K, None
         if fn is not None:
             mut = fn(src[what])
             if mut == src[what]:
@@ -1582,6 +1806,9 @@ def run_mutations(tree, base, K):
             if what == "cfg":
                 cfg_p = os.path.join(base, label + ".cfg")
                 open(cfg_p, "w", encoding="utf8").write(mut)
+            elif what == "conv":
+                pc = types.ModuleType(label)
+                exec(compile(mut, label, "exec"), pc.__dict__)
             else:
                 k_dir = os.path.join(base, "_klippy_" + label)
                 shutil.copytree(K, k_dir, ignore=shutil.ignore_patterns("__pycache__"))
@@ -1590,12 +1817,12 @@ def run_mutations(tree, base, K):
         else:
             sc["files"] = {k: re.sub(r"(?m)^G0 Z[\d.]+\n", "", v) for k, v in sc["files"].items()}
         try:
-            bad, _ = check(sc_name, run_one("mut_" + label, sc, tree, base, k_dir, cfg_override=cfg_p), sc)
+            bad, _ = check(sc_name, run_one("mut_" + label, sc, tree, base, k_dir, cfg_override=cfg_p, pc=pc), sc)
         except Exception as e:
             return label, None, "mutation run crashed: %s" % str(e)[:300]
         return label, bad, None
     failed = 0
-    with ThreadPoolExecutor(max(1, min(3, os.cpu_count() or 3))) as ex:
+    with ThreadPoolExecutor(os.cpu_count() or 4) as ex:
         for label, bad, err in ex.map(one_mut, cases):
             if err:
                 print("FAIL mutate %-18s %s" % (label, err)); failed += 1

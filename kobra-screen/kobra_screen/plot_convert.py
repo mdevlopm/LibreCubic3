@@ -11,21 +11,19 @@ DEFAULTS = {
     "lift": 3.0,
     "draw_speed": 50.0,
     "travel_speed": 150.0,
-    "placement": "center",
+    "placement": "page",
     "offset_x": 0.0,
     "offset_y": 0.0,
 }
 
-# Table the pen may draw on. OK_PLOT_HOME measures it up to 3 mm from the front and right edges.
-BED_MIN = (0.0, 0.0)
-BED_MAX = (250.0, 235.0)
-# Nozzle range with a pen fitted, same values as [gcode_macro _OK_PLOT]. Left of X0 the head presses the filament
-# cutter lever (OK_PLOT_HOME cut the filament): deeper into it only as fast as CUT_TIP goes.
-HEAD_MIN = (-15.0, -4.0)
-HEAD_MAX = (248.0, 260.0)
-LEVER_SPEED_MM_S = 10.0
-# "center" means the middle of an A4 sheet that lies against the right edge of the table.
-PAPER_CENTER_X = 250.0 - 210.0 / 2.0
+PAPER_W, PAPER_H = 210.0, 297.0  # A4, the short edge in front
+AXIS_MIN, AXIS_MAX = (-19.5, -6.0), (278.5, 260.0)  # Kobra 3, for the command line
+AXIS_GAP = 0.05  # so that rounding never asks for a place outside the axis limits
+BED_RIGHT = 250.0
+SHRINK_INSET = 1.5  # the paper edge is shown by hand: a drawing that is made smaller stays this far inside
+# Left of nozzle X0 the head presses the filament cutter lever, right of the table no pen has been yet: a move that
+# goes deeper into them has this speed in X at most.
+SLOW_X_MM_S = 10.0
 ARC_TOLERANCE_MM = 0.045
 Z_PLUNGE_MAX_MM_S = 10.0
 
@@ -64,38 +62,136 @@ class PlotError(Exception):
 
 
 def plot_area(axis_min, axis_max, offset_x, offset_y):
-    """Return drawable bed area (x0, y0, x1, y1) the pen can reach without touching the frame."""
+    """Return the bed area (x0, y0, x1, y1) the pen reaches; the axis limits are its only limits."""
     ox, oy = float(offset_x), float(offset_y)
     return (
-        max(BED_MIN[0], max(float(axis_min[0]), HEAD_MIN[0]) + ox),
-        max(BED_MIN[1], max(float(axis_min[1]), HEAD_MIN[1]) + oy),
-        min(BED_MAX[0], min(float(axis_max[0]), HEAD_MAX[0]) + ox),
-        min(BED_MAX[1], min(float(axis_max[1]), HEAD_MAX[1]) + oy),
+        float(axis_min[0]) + AXIS_GAP + ox,
+        float(axis_min[1]) + AXIS_GAP + oy,
+        float(axis_max[0]) - AXIS_GAP + ox,
+        float(axis_max[1]) - AXIS_GAP + oy,
     )
 
 
-def rect_from_points(points):
-    """Largest straight sheet inside four shown corners (front left, front right, rear right, rear left).
+def _to_bed(paper, u, v):
+    """Bed place of the page point u, v. paper is (x, y, angle): the left front corner of the sheet and its angle in
+    degrees, counterclockwise."""
+    x, y, deg = paper
+    c, s = math.cos(math.radians(deg)), math.sin(math.radians(deg))
+    return x + c * u - s * v, y + s * u + c * v
 
-    Returns (center_x, center_y, width, height, angle_deg), the angle being the one the sheet lies at, or None when
-    the corners do not make a usable area (wrong order, crossed, narrower than 10 mm).
+
+def _sheet_in_reach(paper, reach):
+    """Part of the sheet the pen reaches, a convex polygon of (x, y, u, v); empty when it reaches nothing."""
+    poly = [
+        _to_bed(paper, u, v) + (u, v) for u, v in ((0.0, 0.0), (PAPER_W, 0.0), (PAPER_W, PAPER_H), (0.0, PAPER_H))
+    ]
+    for axis, sign, limit in ((0, 1.0, reach[0]), (1, 1.0, reach[1]), (0, -1.0, reach[2]), (1, -1.0, reach[3])):
+        kept = []
+        for p, q in zip(poly, poly[1:] + poly[:1]):
+            dp, dq = sign * (p[axis] - limit), sign * (q[axis] - limit)
+            if dp > 0.0:
+                kept.append(p)
+            if (dp > 0.0) != (dq > 0.0):
+                t = dp / (dp - dq)
+                kept.append(tuple(i + t * (j - i) for i, j in zip(p, q)))
+        poly = kept
+    return poly
+
+
+def paper_from_points(front, rear, reach, front_is_corner, default):
+    """Place (x, y, angle) of the A4 sheet whose right long edge was shown at two points, or None when they do not fit.
+
+    The sheet begins at the front point (front_is_corner), or its right front corner is as far in front as the one
+    of the default sheet.
     """
-    p = [(float(x), float(y)) for x, y in points]
-    if len(p) != 4 or not all(math.isfinite(v) for q in p for v in q):
+    (fx, fy), (rx, ry) = front, rear
+    angle = math.atan2(fx - rx, ry - fy)
+    if not (ry - fy >= 100.0 and abs(angle) <= math.radians(15.0)):
         return None
-    dx = (p[1][0] - p[0][0]) + (p[2][0] - p[3][0])
-    dy = (p[1][1] - p[0][1]) + (p[2][1] - p[3][1])
-    angle = math.atan2(dy, dx)
-    if dx <= 0.0 or abs(angle) > math.radians(45.0):
+    if not front_is_corner:
+        y = _to_bed(default, PAPER_W, 0.0)[1]
+        fx, fy = fx - (y - fy) * math.tan(angle), y
+    paper = (fx - PAPER_W * math.cos(angle), fy - PAPER_W * math.sin(angle), math.degrees(angle))
+    widths = [p[2] for p in _sheet_in_reach(paper, reach)]
+    if not widths or max(widths) - min(widths) < 0.5 * PAPER_W:  # the left edge was shown
         return None
-    c, s = math.cos(angle), math.sin(angle)
-    u = [(x * c + y * s, y * c - x * s) for x, y in p]
-    x0, x1 = max(u[0][0], u[3][0]), min(u[1][0], u[2][0])
-    y0, y1 = max(u[0][1], u[1][1]), min(u[2][1], u[3][1])
-    if x1 - x0 < 10.0 or y1 - y0 < 10.0:
+    return paper
+
+
+def paper_reach_corners(paper, reach):
+    """Outermost corners (right front, right rear, left rear, left front) of the part of the sheet the pen reaches."""
+    poly = _sheet_in_reach(paper, reach)
+    if not poly:
         return None
-    mx, my = 0.5 * (x0 + x1), 0.5 * (y0 + y1)
-    return (mx * c - my * s, mx * s + my * c, x1 - x0, y1 - y0, math.degrees(angle))
+    return [
+        max(poly, key=lambda p: a * p[2] / PAPER_W + b * p[3] / PAPER_H)[:2]
+        for a, b in ((1.0, -1.0), (1.0, 1.0), (-1.0, 1.0), (-1.0, -1.0))
+    ]
+
+
+def _fit(paper, area, w, h, target):
+    """Largest scale (1 at most) at which a w x h drawing fits on the paper and in area, and the place of its middle
+    on the page nearest to target. The scale is 0 when paper and area do not overlap."""
+    px, py, deg = paper
+    x0, y0, x1, y1 = area
+    c, s = math.cos(math.radians(deg)), math.sin(math.radians(deg))
+    ca, sa = abs(c), abs(s)
+    a, b = max(0.0, 0.5 * w - 1e-6), max(0.0, 0.5 * h - 1e-6)  # 210 mm fit 210 mm in spite of rounding
+    ex, ey = a * ca + b * sa, a * sa + b * ca  # half size of the turned drawing along the axes
+    rx, ry = 0.5 * (x1 - x0), 0.5 * (y1 - y0)
+    # from the middle of the page to the middle of the area, along the axes and along the page
+    mid_x, mid_y = _to_bed(paper, 0.5 * PAPER_W, 0.5 * PAPER_H)
+    dx, dy = x0 + rx - mid_x, y0 + ry - mid_y
+    du, dv = c * dx + s * dy, c * dy - s * dx
+
+    def limits(k, inset):
+        """Half planes n*u + m*v <= d that hold the middle of the drawing at scale k."""
+        lines = [
+            (1.0, 0.0, PAPER_W - inset - k * a), (-1.0, 0.0, -inset - k * a),
+            (0.0, 1.0, PAPER_H - inset - k * b), (0.0, -1.0, -inset - k * b),
+        ]
+        for nx, ny, d in (
+            (1.0, 0.0, x1 - px - k * ex), (-1.0, 0.0, px - x0 - k * ex),
+            (0.0, 1.0, y1 - py - k * ey), (0.0, -1.0, py - y0 - k * ey),
+        ):
+            lines.append((nx * c + ny * s, ny * c - nx * s, d))
+        return lines
+
+    def inside(spot, lines, slack):
+        return all(n * spot[0] + m * spot[1] <= d + slack for n, m, d in lines)
+
+    if inside(target, limits(1.0, 0.0), 0.01):
+        return 1.0, target
+    for inset in (0.0, SHRINK_INSET):
+        pu, pv = 0.5 * PAPER_W - inset, 0.5 * PAPER_H - inset
+        scale = 1.0
+        # the drawing must fit into the paper, into the area and, seen along each side, into what they share
+        for room, need in (
+            (pu, a), (pv, b), (rx, ex), (ry, ey),
+            (pu + rx * ca + ry * sa - abs(du), a + ex * ca + ey * sa),
+            (pv + rx * sa + ry * ca - abs(dv), b + ex * sa + ey * ca),
+            (rx + pu * ca + pv * sa - abs(dx), ex + a * ca + b * sa),
+            (ry + pu * sa + pv * ca - abs(dy), ey + a * sa + b * ca),
+        ):
+            if room <= 0.0:
+                return 0.0, target
+            if need > room:
+                scale = min(scale, room / need)
+        if scale == 1.0:
+            break
+    # The nearest place is the target, its foot on a line or a crossing of two lines. At the largest scale only a
+    # point or a piece of a line is left.
+    lines = limits(scale, inset)
+    tu, tv = target
+    spots = [target]
+    for i, (n, m, d) in enumerate(lines):
+        over = n * tu + m * tv - d
+        spots.append((tu - over * n, tv - over * m))
+        for n2, m2, d2 in lines[:i]:
+            det = n * m2 - m * n2
+            if abs(det) > 1e-12:
+                spots.append(((d * m2 - m * d2) / det, (n * d2 - d * n2) / det))
+    return scale, min((q for q in spots if inside(q, lines, 1e-6)), key=lambda q: math.dist(q, target))
 
 
 def _fmt(val):
@@ -308,14 +404,15 @@ class _Emitter:
         "max_draw_f", "max_draw_f_str", "travel_speed", "travel_f_str",
         "plunge_f_str", "lift_str", "z_time", "cur_draw_f", "cur_draw_f_str",
         "emitted_down", "emitted_x", "emitted_y", "strokes", "pen_changes",
-        "draw_mm", "travel_mm", "seconds", "out_bbox", "lever_x",
+        "draw_mm", "travel_mm", "seconds", "out_bbox", "lever_x", "slow_left", "slow_right",
     )
 
     def __init__(
         self, dst_file, pen_mode_z, use_spindle, z_thresh, require_s,
-        xf, lift, draw_speed, travel_speed, bounds, lever_x=-math.inf,
+        xf, lift, draw_speed, travel_speed, bounds, lever_x,
     ):
         self.lever_x = lever_x  # pen X at which the nozzle is at X0
+        self.slow_left, self.slow_right = lever_x - 0.001, BED_RIGHT + 0.001
         self.write = dst_file.write
         self.pen_mode_z = pen_mode_z
         self.use_spindle = use_spindle
@@ -358,15 +455,27 @@ class _Emitter:
             self.write("PAUSE\n")
             self.pen_changes += 1
 
+    def _slow_part(self, sx, sy, ex, ey):
+        """Where the part of a move that goes deeper into a slow zone begins, and the speed (mm/s) it may have."""
+        edge = self.lever_x if ex < self.slow_left else BED_RIGHT
+        side = 1.0 if ex > edge else -1.0
+        if (ex - sx) * side <= 0.0:
+            return sx, sy, math.inf
+        if (edge - sx) * side > 0.001:
+            sx, sy = edge, sy + (ey - sy) * (edge - sx) / (ex - sx)
+        return sx, sy, SLOW_X_MM_S * math.hypot(ex - sx, ey - sy) / abs(ex - sx)
+
     def travel_to(self, x, y):
-        px, py = self.emitted_x, self.emitted_y
-        if x < self.lever_x - 1e-6 and (px is None or x < px):
-            if px is None or px > self.lever_x + 1e-6:
-                my = y if px is None else py + (y - py) * (px - self.lever_x) / (px - x)
-                self._travel(self.lever_x, my, self.travel_speed)
-            self._travel(x, y, min(self.travel_speed, LEVER_SPEED_MM_S))
-        else:
-            self._travel(x, y, self.travel_speed)
+        speed = self.travel_speed
+        if x < self.slow_left or x > self.slow_right:
+            px, py = self.emitted_x, self.emitted_y
+            if px is None:  # from the middle of the table, whatever the real place is
+                px, py = 0.5 * (self.lever_x + BED_RIGHT), y
+            mx, my, limit = self._slow_part(px, py, x, y)
+            if mx != px:
+                self._travel(mx, my, speed)
+            speed = min(speed, limit)
+        self._travel(x, y, speed)
 
     def _travel(self, x, y, speed):
         if self.emitted_x is not None:
@@ -379,13 +488,13 @@ class _Emitter:
 
     def draw_segment(self, sx, sy, ex, ey):
         feed, feed_str = self.cur_draw_f, self.cur_draw_f_str
-        if ex < self.lever_x - 1e-6 and ex < sx:
-            if sx > self.lever_x + 1e-6:
-                my = sy + (ey - sy) * (sx - self.lever_x) / (sx - ex)
-                self._draw(sx, sy, self.lever_x, my, feed, feed_str)
-                sx, sy = self.lever_x, my
-            if feed > LEVER_SPEED_MM_S * 60.0:
-                feed = LEVER_SPEED_MM_S * 60.0
+        if ex < self.slow_left or ex > self.slow_right:
+            mx, my, limit = self._slow_part(sx, sy, ex, ey)
+            if mx != sx:
+                self._draw(sx, sy, mx, my, feed, feed_str)
+                sx, sy = mx, my
+            if feed > limit * 60.0:
+                feed = limit * 60.0
                 feed_str = _fmt_f(feed)
         self._draw(sx, sy, ex, ey, feed, feed_str)
 
@@ -685,27 +794,13 @@ def _run_pass(src, emitter=None, forced_z_thresh=None):
     }
 
 
-def _inside(bbox, area, rect):
-    """Is the drawing, where the file has it, inside the reach of the pen and the shown area?"""
-    if bbox.min_x < area[0] or bbox.min_y < area[1] or bbox.max_x > area[2] or bbox.max_y > area[3]:
-        return False
-    if rect is None:
-        return True
-    cx, cy, w, h, deg = rect
-    c, s = math.cos(math.radians(deg)), math.sin(math.radians(deg))
-    return all(
-        abs((x - cx) * c + (y - cy) * s) <= 0.5 * w + 0.01 and abs((y - cy) * c - (x - cx) * s) <= 0.5 * h + 0.01
-        for x in (bbox.min_x, bbox.max_x) for y in (bbox.min_y, bbox.max_y)
-    )
-
-
-def convert(src, dst, settings, area, rect=None):
+def convert(src, dst, settings, area, paper=None):
     """Convert source G-code into plotter G-code at dst and return job metadata.
 
-    area is what the pen can reach, rect (see rect_from_points) the writable area shown by the user. A drawing goes
-    to the middle of rect, or of a sheet at the right edge of area, and is made smaller when it does not fit. With
-    any placement but "center" it stays where the file has it, as long as that is inside; it is never refused for
-    its place or size. The result says in "placed" which of the two happened.
+    area is what the pen reaches, paper the place of the A4 sheet (see _to_bed), by default at the right front corner
+    of the table. A file in A4 coordinates, upright or landscape, is drawn where it is on that page; any other file,
+    and every file with the placement "center", in the middle of the sheet. What does not lie on the paper and in area
+    there is moved to the nearest place where it does, and made smaller only when there is none.
     """
     cfg = dict(DEFAULTS)
     if settings:
@@ -715,15 +810,11 @@ def convert(src, dst, settings, area, rect=None):
         draw_speed = float(cfg["draw_speed"])
         travel_speed = float(cfg["travel_speed"])
         lever_x = float(cfg["offset_x"])
-        placement = cfg.get("placement") or "center"
-        ax0, ay0, ax1, ay1 = (float(v) for v in area)
-        if rect is not None:
-            rect = [float(v) for v in rect]
-            if len(rect) != 5 or not all(math.isfinite(v) for v in rect):
-                raise PlotError("bad_file")
+        ax0, ay0, ax1, ay1 = area = tuple(float(v) for v in area)
+        _, _, tilt = paper = (BED_RIGHT - PAPER_W, 0.0, 0.0) if paper is None else tuple(float(v) for v in paper)
     except (TypeError, ValueError, KeyError) as exc:
         raise PlotError("bad_file") from exc
-    if not all(math.isfinite(v) for v in (lift, draw_speed, travel_speed, lever_x, ax0, ay0, ax1, ay1)):
+    if not all(math.isfinite(v) for v in (lift, draw_speed, travel_speed, lever_x) + area + paper):
         raise PlotError("bad_file")
     if lift <= 0.0 or draw_speed <= 0.0 or travel_speed <= 0.0:
         raise PlotError("bad_file")
@@ -756,43 +847,43 @@ def convert(src, dst, settings, area, rect=None):
         raise PlotError("empty")
 
     width, height = bbox.max_x - bbox.min_x, bbox.max_y - bbox.min_y
-    max_w, max_h = ax1 - ax0, ay1 - ay0
-    size_info = {
-        "width": round(width, 2),
-        "height": round(height, 2),
-        "max_width": round(max(0.0, max_w), 2),
-        "max_height": round(max(0.0, max_h), 2),
-    }
-    if max_w <= 0.0 or max_h <= 0.0:
-        raise PlotError("too_big", size_info)
-    scale, angle = 1.0, 0.0
-    if placement != "center" and not _inside(bbox, (ax0, ay0, ax1, ay1), rect):
-        placement = "center"
-    if placement == "center":
-        if rect is not None:
-            mid_x, mid_y, max_w, max_h, angle = rect
-        elif ax1 - lever_x >= width:  # the automatic place stays off the cutter lever when there is room beside it
-            ax0 = max(ax0, lever_x)
-            max_w = ax1 - ax0
-        scale = min([1.0] + [room / size for room, size in ((max_w, width), (max_h, height)) if size > room])
-        if scale <= 0.0:
-            raise PlotError("too_big", size_info)
-        if rect is None:
-            half = 0.5 * width * scale
-            mid_x, mid_y = min(max(PAPER_CENTER_X, ax0 + half), ax1 - half), 0.5 * (ay0 + ay1)
-        a, b = scale * math.cos(math.radians(angle)), scale * math.sin(math.radians(angle))
-        sx, sy = 0.5 * (bbox.min_x + bbox.max_x), 0.5 * (bbox.min_y + bbox.max_y)
-        xf = (a, b, mid_x - (a * sx - b * sy), mid_y - (b * sx + a * sy))
+    sx, sy = 0.5 * (bbox.min_x + bbox.max_x), 0.5 * (bbox.min_y + bbox.max_y)
+
+    def on_page(w, h):
+        return bbox.min_x >= -0.5 and bbox.min_y >= -0.5 and bbox.max_x <= w + 0.5 and bbox.max_y <= h + 0.5
+
+    upright = on_page(PAPER_W, PAPER_H)
+    turned = not upright and on_page(PAPER_H, PAPER_W)
+    off_page = not upright and not turned
+    center = off_page or cfg["placement"] == "center"
+    if center:
+        target = (0.5 * PAPER_W, 0.5 * PAPER_H)
     else:
-        placement = "keep"
-        xf = (1.0, 0.0, 0.0, 0.0)
+        target = (PAPER_W - sy, sx) if turned else (sx, sy)
+    w, h = (height, width) if turned else (width, height)
+    scale, spot = _fit(paper, area, w, h, target)
+    if off_page:
+        other = _fit(paper, area, h, w, target)
+        if other[0] >= 1.1 * scale:
+            turned, (scale, spot) = True, other
+    if scale <= 0.01:
+        raise PlotError("too_big", {
+            "width": round(width, 2),
+            "height": round(height, 2),
+            "max_width": round(max(0.0, ax1 - ax0), 2),
+            "max_height": round(max(0.0, ay1 - ay0), 2),
+        })
+    shift = 0.0 if center else round(math.dist(spot, target), 2)
+    angle = tilt + (90.0 if turned else 0.0)
+    a, b = scale * math.cos(math.radians(angle)), scale * math.sin(math.radians(angle))
+    mid_x, mid_y = _to_bed(paper, *spot)
+    xf = (a, b, mid_x - (a * sx - b * sy), mid_y - (b * sx + a * sy))
+    # Held inside area: the macros allow 0.01 mm over the limit, as _fit does, but their numbers are rounded as well.
     corners = [
-        (xf[0] * x - xf[1] * y + xf[2], xf[1] * x + xf[0] * y + xf[3])
+        (min(max(a * x - b * y + xf[2], ax0), ax1), min(max(b * x + a * y + xf[3], ay0), ay1))
         for x, y in ((bbox.min_x, bbox.min_y), (bbox.max_x, bbox.min_y), (bbox.max_x, bbox.max_y), (bbox.min_x, bbox.max_y))
     ]
     xs, ys = [c[0] for c in corners], [c[1] for c in corners]
-    if min(xs) < ax0 - 0.01 or max(xs) > ax1 + 0.01 or min(ys) < ay0 - 0.01 or max(ys) > ay1 + 0.01:
-        raise PlotError("too_big", size_info)
 
     dst_abs = os.path.abspath(dst)
     dst_dir = os.path.dirname(dst_abs)
@@ -811,9 +902,12 @@ def convert(src, dst, settings, area, rect=None):
                 lever_x,
             )
             result = _run_pass(src, emitter=emitter)
-            result["placed"] = placement
+            result["placed"] = "center" if center else "moved" if shift else "page"
             result["scale"] = round(scale, 4)
             result["angle"] = round(angle, 3)
+            result["turned"] = turned
+            result["shift"] = shift
+            result["off_page"] = off_page
             result["corners"] = [[round(x, 3), round(y, 3)] for x, y in corners]
             if angle:  # the size of the drawing, not of the box around the turned drawing
                 result["width"], result["height"] = round(width * scale, 3), round(height * scale, 3)
@@ -845,8 +939,8 @@ def _cli(argv=None):
         cfg.update(payload.get("settings") or {})
         area = payload.get("area")
         if area is None:
-            area = plot_area(HEAD_MIN, HEAD_MAX, cfg["offset_x"], cfg["offset_y"])
-        result = convert(args[0], args[1], cfg, area, payload.get("rect"))
+            area = plot_area(AXIS_MIN, AXIS_MAX, cfg["offset_x"], cfg["offset_y"])
+        result = convert(args[0], args[1], cfg, area, payload.get("paper"))
     except PlotError as exc:
         sys.stdout.write(json.dumps({"error": exc.code, "info": exc.info}, separators=(",", ":")) + "\n")
         return 2

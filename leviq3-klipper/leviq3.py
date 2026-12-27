@@ -5,7 +5,7 @@
 # the leveling commands the touchscreen calls.
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import collections, contextlib, errno, hashlib, json, logging, os
+import collections, contextlib, errno, hashlib, json, logging, math, os
 
 # LEVIQ_TEMP_OFFSET reference points, constants in the stock firmware
 TEMP_OFFSET_BASE = 140.
@@ -27,6 +27,8 @@ PEN_COMMANDS = (
 HEAT_COMMANDS = (
     ('M104', 'S'), ('M109', 'S'), ('M140', 'S'), ('M190', 'S'),
     ('SET_HEATER_TEMPERATURE', 'TARGET'), ('PID_CALIBRATE', 'TARGET'))
+# How far in front of the table (mm) the plotter mesh goes on
+PLOT_FRONT_MESH = 70.
 
 
 class LeviQ3:
@@ -90,6 +92,9 @@ class LeviQ3:
         self.guarded_commands = set()
         self.gcode.register_command('LEVIQ_PLOT_PEN', self.cmd_LEVIQ_PLOT_PEN,
                                     desc=self.cmd_LEVIQ_PLOT_PEN_help)
+        self.gcode.register_command('LEVIQ_PLOT_MESH',
+                                    self.cmd_LEVIQ_PLOT_MESH,
+                                    desc=self.cmd_LEVIQ_PLOT_MESH_help)
         self.printer.register_event_handler('klippy:connect',
                                             self._handle_connect)
         self.printer.register_event_handler('klippy:ready',
@@ -258,6 +263,39 @@ class LeviQ3:
                 "leviq3: pen state not saved, %s %s; to be safe"
                 " the pen counts as fitted"
                 % (self.pen_file, "could not be written" if pen else "could not be deleted"))
+
+    cmd_LEVIQ_PLOT_MESH_help = ("Internal: continue the plotter mesh in"
+                                " front of the table")
+    def cmd_LEVIQ_PLOT_MESH(self, gcmd):
+        # The nozzle cannot probe there, but the pen draws there on a shelf
+        # that carries on the front of the table.  Klipper keeps the edge
+        # value outside of a mesh, which is off by the slope of the table.
+        bed_mesh = self.printer.lookup_object('bed_mesh', None)
+        mesh = bed_mesh.get_mesh() if bed_mesh is not None else None
+        if mesh is None or mesh.get_profile_name() != 'plotter':
+            raise self.printer.command_error(
+                "LEVIQ_PLOT_MESH: the plotter bed mesh is not loaded")
+        params = dict(mesh.get_mesh_params())
+        rows = mesh.get_probed_matrix()
+        if params['min_y'] < 0. or len(rows) < 3:
+            return                      # continued before
+        dy = (params['max_y'] - params['min_y']) / (len(rows) - 1)
+        # one slope for the whole width: shelf and paper board are stiff.
+        # Least squares line through the first three rows.
+        slope = (sum(rows[2]) - sum(rows[0])) / (2. * len(rows[0]))
+        extra = int(math.ceil((params['min_y'] + PLOT_FRONT_MESH) / dy))
+        params['min_y'] -= extra * dy
+        params['y_count'] = len(rows) + extra
+        rows = [[z - n * slope for z in rows[0]]
+                for n in range(extra, 0, -1)] + rows
+        new = type(mesh)(params, 'plotter')
+        try:
+            new.build_mesh(rows)
+        except Exception as e:
+            raise self.printer.command_error("LEVIQ_PLOT_MESH: %s" % (e,))
+        bed_mesh.set_mesh(new)
+        # BED_MESH_PROFILE LOAD=plotter must bring this one back
+        bed_mesh.pmgr.save_profile('plotter')
 
     def _handle_motor_off(self):
         # the head can be moved by hand now: the plotter's + mark is stale

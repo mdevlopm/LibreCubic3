@@ -15,7 +15,7 @@ COLUMNS = 5
 
 
 def walk_preview_screens(lang, theme_name=None, on_shot=None):
-    """Run all 55 preview screen scenarios and call `on_shot(index, placed)` for each."""
+    """Run all preview screen scenarios and call `on_shot(index, placed)` for each."""
     chosen_theme = theme.normalize_theme(theme_name) if theme_name else theme.DEFAULT_THEME
     printer = FakePrinter()
     httpd = serve(printer, simulate=False)
@@ -177,7 +177,7 @@ def walk_preview_screens(lang, theme_name=None, on_shot=None):
         assert app.press("", icon="stop"); shot()                # 55 E-stop confirmation
         press("Vazgeç")
         app.back()
-        # Plotter mode screens (56..71)
+        # Plotter mode screens (56..79)
         app.select_tab("home")
         app.plot_open(); shot()                                  # 56 plotter: prep
         app.open("plot_settings"); shot()                        # 57 plotter: settings
@@ -194,7 +194,7 @@ def walk_preview_screens(lang, theme_name=None, on_shot=None):
         app.plot_src_path = "logo.gcode"
         app.plot_dst_rel = "plotter-hazir/logo_demo.gcode"
         app.plot_result = {
-            "min": [20.0, 30.0], "max": [120.0, 110.0], "width": 100.0, "height": 80.0,
+            "corners": [[20.0, 30.0], [120.0, 30.0], [120.0, 110.0], [20.0, 110.0]], "width": 100.0, "height": 80.0,
             "seconds": 95.0, "strokes": 12, "pen_changes": 1, "draw_mm": 450.0, "travel_mm": 120.0,
         }
         printer.status["gcode_macro _OK_PLOT"]["zero_valid"] = 1
@@ -219,9 +219,26 @@ def walk_preview_screens(lang, theme_name=None, on_shot=None):
         app.plot_offset_note = (23.4, -17.8)
         app.plot_step = "pen"; shot()                            # 70 pen position: put the pen back
         app.plot_offset_note = None
-        app.plot_step = "area"
-        app._plot_corners = [(5.0, 60.0)]; shot()                # 71 writable area: second corner
-        app._plot_corners = []
+        app.plot_step = "area"; shot()                           # 71 A4 sheet: right front corner
+        app.plot_paper_page = 2; shot()                          # 72 A4 sheet: rear end of the right edge
+        app.plot_paper_page = 3
+        app._plot_paper_new = (-8.0, 60.0, -1.5), False; shot()  # 73 A4 sheet: found, a little beside the table
+        app._plot_paper_new = None
+        printer.status["gcode_macro _OK_PLOT"]["zero_valid"] = 0
+        app.plot_result.update(width=277.0, height=190.0, turned=True, shift=46.5, scale=0.79)
+        app.plot_step = "frame"; shot()                          # 74 plotter: frame with every line it can have
+        printer.status["gcode_macro _OK_PLOT"]["zero_valid"] = 1
+        # Shelf in front of the table (75..79)
+        app.plot_front = True
+        app.plot_step, app.plot_paper_page = "area", 1; shot()   # 75 front shelf: right front corner or only the edge
+        app.plot_step = "pen"; shot()                            # 76 front shelf: where shelf, board and paper go
+        app.plot_paper_mode, app.plot_paper = "shown", (-8.0, -20.5, 0.0); shot()  # 77 the same with a shown sheet
+        app.plot_request_exit(); shot()                          # 78 front shelf: leave only without it
+        app.modal = None
+        app.plot_pen_fitted = False
+        app.plot_step = "prep"; shot()                           # 79 front shelf: homing needs a clear table
+        app.plot_front = False
+        app.plot_paper_mode, app.plot_paper = "", None
         app.plot_active = False
         app.plot_pen_fitted = False
         return count[0]

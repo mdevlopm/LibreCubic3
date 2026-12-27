@@ -3,6 +3,7 @@
 import json
 import math
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -12,7 +13,7 @@ from fake_moonraker import FakePrinter, FakeWifiManager, serve
 from kobra_screen import i18n, render_pil, screens, usb_files
 from kobra_screen.app import App
 from kobra_screen.moonraker import Moonraker, MoonrakerError
-from kobra_screen.widgets import Button, Label
+from kobra_screen.widgets import Button, Label, button_label
 from test_t1_features import _assert_layout_fits
 
 
@@ -46,8 +47,7 @@ os.makedirs(os.path.dirname(dst), exist_ok=True)
 with open(dst, "w", encoding="utf-8") as fh:
     fh.write("_OK_PLOT_START LIFT=%s\\nG0 Z3\\nG1 X10 Y10 F3000\\n_OK_PLOT_END\\n" % payload["settings"]["lift"])
 print(json.dumps({
-    "min": [20.0, 30.0],
-    "max": [120.0, 110.0],
+    "corners": [[20.0, 30.0], [120.0, 30.0], [120.0, 110.0], [20.0, 110.0]],
     "width": 100.0,
     "height": 80.0,
     "seconds": 95.0,
@@ -87,7 +87,7 @@ class PlotterTestCase(unittest.TestCase):
         self.conv_log = os.path.join(self.tmp.name, "conv.log")
         self.app = self.make_app()
 
-    def make_app(self, measured=True, area="corner", **kwargs):
+    def make_app(self, measured=True, paper="corner", **kwargs):
         """measured=False: a pen whose X/Y position was never measured (the screen then offers to)."""
         kwargs.setdefault("lang", "tr")
         kwargs.setdefault("rinkhals_home", os.path.join(self.tmp.name, "rh"))
@@ -100,8 +100,8 @@ class PlotterTestCase(unittest.TestCase):
         app._plot_convert_cmd = lambda src, dst, payload: [
             "nice", "-n", "19", sys.executable, self.fake_script, src, dst, payload
         ]
-        if area is not None:  # None: whatever was saved ("" on a new screen, which then asks for the corners)
-            app.plot_area_mode = area
+        if paper is not None:  # None: whatever was saved ("" on a new screen, which then asks for the A4 sheet)
+            app.plot_paper_mode = paper
         if measured:
             app.plot_offset_measured = True
             if app.plot_offset_x == 48.0:  # these tests count from 0/0
@@ -175,7 +175,7 @@ class PlotterFlowTests(PlotterTestCase):
         self.printer.gcodes.clear()
         self.assertTrue(app.press("Çerçeveyi göster"))
         self.assertTrue(any(
-            "OK_PLOT_FRAME XMIN=20.00 YMIN=30.00 XMAX=120.00 YMAX=110.00" in g
+            "OK_PLOT_FRAME X1=20.00 Y1=30.00 X2=120.00 Y2=30.00 X3=120.00 Y3=110.00 X4=20.00 Y4=110.00" in g
             for g in self.printer.gcodes
         ))
 
@@ -245,7 +245,7 @@ class PlotterFlowTests(PlotterTestCase):
         self.printer.status["toolhead"]["homed_axes"] = ""
         self.printer.status["gcode_macro _OK_PLOT"] = {
             "active": 0, "pen_fitted": 0, "zero_valid": 0, "mesh_ready": 0,
-            "pen_z": 0.0, "offset_x": 0.0, "offset_y": 0.0, "lift": 3.0,
+            "pen_z": 0.0, "zero_z": 0.0, "offset_x": 0.0, "offset_y": 0.0, "lift": 3.0,
         }
         app2 = self.make_app()
         self.assertTrue(app2.plot_active)
@@ -301,13 +301,41 @@ class PlotterFlowTests(PlotterTestCase):
         self.printer.status["toolhead"]["homed_axes"] = ""
         self.printer.status["gcode_macro _OK_PLOT"] = {
             "active": 0, "pen_fitted": 0, "zero_valid": 0, "mesh_ready": 0,
-            "pen_z": 0.0, "offset_x": 0.0, "offset_y": 0.0, "lift": 3.0,
+            "pen_z": 0.0, "zero_z": 0.0, "offset_x": 0.0, "offset_y": 0.0, "lift": 3.0,
         }
         app.refresh()
         self.assertEqual(app.plot_step, "prep")
         self.assertTrue(app.plot_pen_fitted)
         self.assertTrue(any("OK_PLOT_MODE ENABLE=1" in g and "PEN=1" in g for g in self.printer.gcodes))
         self.assertFalse(app.gcode("G28"))
+
+    def test_klipper_restart_during_a_paused_pen_change_starts_over_with_the_paper(self):
+        app = self.app
+        app.plot_open()
+        for text in ("İleri", "İleri", "Kâğıda değdi"):
+            self.assertTrue(app.press(text), text)
+        with mock.patch.dict(os.environ, {"FAKE_PLOT_MODE": "ok"}):
+            self.assertTrue(app.press("logo.gcode"))
+        for text in ("Çizimi başlat", "Duraklat", "Kalem değiştir", "İleri"):
+            self.assertTrue(app.press(text), text)
+        self.assertEqual((app.plot_step, app.plot_paused_change), ("zero", True))
+
+        self.printer.klippy = "startup"
+        app.refresh()
+        self.printer.status["print_stats"].update(state="standby", filename="")
+        self.printer.status["toolhead"]["homed_axes"] = ""
+        self.printer.status["gcode_macro _OK_PLOT"].update(active=0, zero_valid=0, mesh_ready=0, in_plot=0)
+        self.printer.klippy = "ready"
+        app.refresh()
+        self.assertEqual(app.plot_step, "prep")
+        for text in ("Kalemi çıkardım", "İleri"):
+            self.assertTrue(app.press(text), text)
+        self.assertEqual(app.plot_step, "pen")
+        self.assertFalse(any("Kâğıda dokunmayın" in t for t in self.texts()), self.texts())
+        self.assertTrue(any("A4'ü dik koyun" in t for t in self.texts()), self.texts())
+        for text in ("İleri", "Kâğıda değdi"):
+            self.assertTrue(app.press(text), text)
+        self.assertEqual(app.plot_step, "file")
 
     def test_plot_settings_persist_and_sync_to_klipper(self):
         app = self.app
@@ -318,7 +346,7 @@ class PlotterFlowTests(PlotterTestCase):
         self.assertTrue(app.set_plot_setting("plot_offset_y", -15.0))
         self.assertTrue(app.set_plot_setting("plot_draw_speed", 40.0))
         self.assertTrue(app.set_plot_setting("plot_travel_speed", 120.0))
-        self.assertTrue(app.set_plot_setting("plot_placement", "keep"))
+        self.assertTrue(app.set_plot_setting("plot_placement", "center"))
         self.assertTrue(any("OFFSET_X=20.00" in g and "OFFSET_Y=-15.00" in g and "LIFT=4.50" in g for g in self.printer.gcodes))
 
         app2 = self.make_app()
@@ -327,7 +355,7 @@ class PlotterFlowTests(PlotterTestCase):
         self.assertEqual(app2.plot_offset_y, -15.0)
         self.assertEqual(app2.plot_draw_speed, 40.0)
         self.assertEqual(app2.plot_travel_speed, 120.0)
-        self.assertEqual(app2.plot_placement, "keep")
+        self.assertEqual(app2.plot_placement, "center")
 
     def test_usb_ngc_converts_into_plotter_hazir(self):
         usb_dir = os.path.join(self.tmp.name, "usb2")
@@ -541,6 +569,63 @@ class PlotterConverterAndRunTests(PlotterTestCase):
         self.assertFalse(any("G28" in g or "OK_PLOT_HOME" in g for g in self.printer.gcodes))
 
 
+    def test_run_page_shows_only_the_fine_adjustment_of_z(self):
+        """While drawing, the Z offset of Klipper is the pen zero plus the adjustment."""
+        app = self.app
+        app.plot_open()
+        for text in ("İleri", "İleri", "Kâğıda değdi"):
+            self.assertTrue(app.press(text), text)
+        with mock.patch.dict(os.environ, {"FAKE_PLOT_MODE": "ok"}):
+            self.assertTrue(app.press("logo.gcode"))
+        self.assertTrue(app.press("Çizimi başlat"))
+        app.refresh()
+        origin = self.printer.status["gcode_move"]["homing_origin"]
+        self.assertEqual(origin[2], 80.0)
+        self.assertIn("+0.00 mm", self.texts())
+        for text in ("-0.05", "-0.05", "+0.01"):
+            self.assertTrue(app.press(text))
+        app.refresh()
+        self.assertAlmostEqual(origin[2], 79.91)
+        self.assertIn("-0.09 mm", self.texts())
+        for text in ("+0.05", "+0.05", "-0.01"):
+            self.assertTrue(app.press(text))
+        app.refresh()
+        self.assertIn("+0.00 mm", self.texts())
+        origin[2] = 80.0 - 1e-14  # what is left of adding and taking away in Klipper
+        app.refresh()
+        self.assertIn("+0.00 mm", self.texts())
+        # a pause and Devam take the adjustment over into pen_z, but the pen still runs that much lower
+        for text in ("-0.05", "-0.05", "Duraklat", "Devam", "Duraklat"):
+            self.assertTrue(app.press(text), text)
+            app.refresh()
+        self.assertAlmostEqual(self.printer.status["gcode_macro _OK_PLOT"]["pen_z"], 79.9)
+        self.assertIn("-0.10 mm", self.texts())
+        # another pen has its own zero
+        for text in ("Kalem değiştir", "İleri", "-1 mm", "Kâğıda değdi"):
+            self.assertTrue(app.press(text), text)
+        self.assertEqual(app.plot_step, "run")
+        self.assertIn("+0.00 mm", self.texts())
+        self.assertTrue(app.press("Durdur"))
+        self.assertTrue(app.press("Evet"))
+        app.refresh()
+        self.assertEqual(origin[2], 0.0)
+
+    def test_fine_adjustment_tapped_after_the_drawing_ended_changes_nothing(self):
+        """The last poll still says "printing": the Z offset is the one of normal prints again."""
+        app = self.app
+        app.plot_open()
+        for text in ("İleri", "İleri", "Kâğıda değdi"):
+            self.assertTrue(app.press(text), text)
+        with mock.patch.dict(os.environ, {"FAKE_PLOT_MODE": "ok"}):
+            self.assertTrue(app.press("logo.gcode"))
+        self.assertTrue(app.press("Çizimi başlat"))
+        app.refresh()
+        self.printer.status["print_stats"]["state"] = "complete"
+        self.printer._plot_end()
+        self.assertTrue(app.press("-0.05"))
+        self.assertEqual(self.printer.status["gcode_move"]["homing_origin"][2], 0.0)
+
+
 class PlotterLayoutTests(PlotterTestCase):
     @unittest.skipUnless(render_pil.ui_font_available(), "needs AlibabaSans-Regular.ttf")
     def test_all_plotter_views_fit_in_all_three_languages(self):
@@ -611,7 +696,7 @@ class PlotterLayoutTests(PlotterTestCase):
             app.plot_src_path = "logo.gcode"
             app.plot_dst_rel = "plotter-hazir/logo_1234.gcode"
             app.plot_result = {
-                "min": [20.0, 30.0], "max": [120.0, 110.0], "width": 100.0, "height": 80.0,
+                "corners": [[20.0, 30.0], [120.0, 30.0], [120.0, 110.0], [20.0, 110.0]], "width": 100.0, "height": 80.0,
                 "seconds": 95.0, "strokes": 12, "pen_changes": 1, "draw_mm": 450.0, "travel_mm": 120.0,
             }
             app.plot_step = "frame"
@@ -767,7 +852,7 @@ class PlotterReviewFixesTests(PlotterTestCase):
         app.plot_active = True
         app.plot_pen_fitted = True
         app.plot_dst_rel = "plotter-hazir/logo_1.gcode"
-        app.plot_result = {"min": [10, 10], "max": [50, 50], "width": 40, "height": 40, "seconds": 10}
+        app.plot_result = {"corners": [[10, 10], [50, 10], [50, 50], [10, 50]], "width": 40, "height": 40, "seconds": 10}
 
         # Double-tap plot_set_zero sends only once
         app.plot_step = "zero"
@@ -898,7 +983,7 @@ class PlotterReviewFixesTests(PlotterTestCase):
 
             # pen_changes == 0: show strokes only, no pen-changes row
             app.plot_result = {
-                "min": [10.0, 10.0], "max": [90.0, 70.0], "width": 80.0, "height": 60.0,
+                "corners": [[10.0, 10.0], [90.0, 10.0], [90.0, 70.0], [10.0, 70.0]], "width": 80.0, "height": 60.0,
                 "seconds": 90.0, "strokes": 64, "pen_changes": 0,
             }
             texts0 = self.texts(app)
@@ -908,7 +993,7 @@ class PlotterReviewFixesTests(PlotterTestCase):
 
             # pen_changes > 0: show strokes as plain count and pen changes on a separate row
             app.plot_result = {
-                "min": [10.0, 10.0], "max": [90.0, 70.0], "width": 80.0, "height": 60.0,
+                "corners": [[10.0, 10.0], [90.0, 10.0], [90.0, 70.0], [10.0, 70.0]], "width": 80.0, "height": 60.0,
                 "seconds": 90.0, "strokes": 64, "pen_changes": 2,
             }
             placed = app.layout()
@@ -929,7 +1014,7 @@ class PlotterReviewFixesTests(PlotterTestCase):
 class PlotterAuditFixTests(PlotterTestCase):
     OLD_REL = "plotter-hazir/logo_old.gcode"
     RESULT = {
-        "min": [20.0, 30.0], "max": [120.0, 110.0], "width": 100.0, "height": 80.0,
+        "corners": [[20.0, 30.0], [120.0, 30.0], [120.0, 110.0], [20.0, 110.0]], "width": 100.0, "height": 80.0,
         "seconds": 95.0, "strokes": 12, "pen_changes": 0,
     }
 
@@ -963,6 +1048,10 @@ class PlotterAuditFixTests(PlotterTestCase):
     def sent(self, needle):
         return [g for g in self.printer.gcodes if needle in g]
 
+    def assert_reach(self, app, want):
+        for got, value in zip(app.plot_reach(), want):
+            self.assertAlmostEqual(got, value, places=6)
+
     def test_pen_position_defaults_to_the_holder_model_until_measured(self):
         def start(cfg):
             path = self.config_path()
@@ -973,12 +1062,10 @@ class PlotterAuditFixTests(PlotterTestCase):
 
         old = start({"plot_offset_x": 0.0, "plot_offset_y": 0.0, "plot_offset_measured": False})
         self.assertEqual((old.plot_offset_x, old.plot_offset_y), (48.0, -56.0))
-        self.assertEqual(tuple(old.plot_area()), (41.0, 8.0, 242.0, 196.0))
+        self.assert_reach(old, (28.55, -61.95, 326.45, 203.95))
         own = start({"plot_offset_x": 51.5, "plot_offset_y": -58.0, "plot_offset_measured": True})
         self.assertEqual((own.plot_offset_x, own.plot_offset_y), (51.5, -58.0))
-        self.assertEqual(tuple(own.plot_area()), (36.5, 0.0, 250.0, 202.0))
-        own.plot_placement = "keep"
-        self.assertEqual(tuple(own.plot_area()), (36.5, 0.0, 250.0, 202.0))
+        self.assert_reach(own, (32.05, -63.95, 329.95, 201.95))
         zero = start({"plot_offset_x": 0.0, "plot_offset_y": 0.0, "plot_offset_measured": True})
         self.assertEqual((zero.plot_offset_x, zero.plot_offset_y), (0.0, 0.0))
 
@@ -993,7 +1080,7 @@ class PlotterAuditFixTests(PlotterTestCase):
         self.assertEqual(app.plot_dst_rel, "")
         self.assertIsNone(app.plot_result)
         btns = self.buttons(app)
-        for name in ("Çizimi başlat", "Çerçeveyi göster", "Dosya seç", "Dosyadaki yer"):
+        for name in ("Çizimi başlat", "Çerçeveyi göster", "Dosya seç", "Ortala"):
             self.assertIsNone(btns[name].action, name)
         self.assertFalse(app.plot_start())
         app.plot_dst_rel, app.plot_result = self.OLD_REL, dict(self.RESULT)
@@ -1550,6 +1637,117 @@ class PlotterPenMeasureTests(PlotterTestCase):
         self.assertTrue(app.press("Kâğıda değdi"))
         self.assertEqual(app.plot_step, "mark")
 
+    def test_settings_rows_right_after_a_typed_pen_position(self):
+        """The last poll still knows the old pen zero: both rows take a new one instead of a refused move."""
+        for row, step in (("Kâğıt yeri", "area"), ("Kalem yerini ölç", "mark")):
+            app = self.zeroed_app(measured=True, rinkhals_home=os.path.join(self.tmp.name, step))
+            app.open("plot_settings")
+            jobs = []
+            with mock.patch.object(app, "run_async", jobs.append):
+                self.assertTrue(app.set_plot_setting("plot_offset_x", app.plot_offset_x + 0.5))
+                self.assertFalse(app._plot_zero_invalid())
+                self.assertTrue(app.press(row))
+                while jobs:
+                    jobs.pop(0)()
+            self.assertEqual((app.plot_step, app._plot_zero_invalid()), ("zero", True), row)
+            self.assertTrue(app.press("Kâğıda değdi"))
+            self.assertEqual((app.plot_step, app._plot_zero_invalid()), (step, False))
+            app.plot_exit()
+
+    def test_settings_rows_right_after_a_typed_pen_position_after_a_screen_restart(self):
+        """The restarted screen is in "prep" while the pen zero in Klipper is still good."""
+        for row, step in (("Kâğıt yeri", "area"), ("Kalem yerini ölç", "mark")):
+            home = os.path.join(self.tmp.name, step)
+            self.zeroed_app(measured=True, rinkhals_home=home)
+            app = self.make_app(rinkhals_home=home)
+            app.plot_open()
+            app.open("plot_settings")
+            self.assertEqual((app.plot_step, app._plot_zero_invalid()), ("prep", False))
+            jobs = []
+            with mock.patch.object(app, "run_async", jobs.append):
+                self.assertTrue(app.set_plot_setting("plot_offset_x", app.plot_offset_x + 0.5))
+                self.assertTrue(app.press(row))
+                while jobs:
+                    jobs.pop(0)()
+            self.assertEqual(app.plot_step, "zero", row)
+            self.assertTrue(app.press("Kâğıda değdi"))
+            self.assertEqual((app.plot_step, app._plot_zero_invalid()), (step, False))
+            app.plot_exit()
+
+    def press_and_tap(self, app, first, then):
+        """Press `first` and tap `then` before every poll, also while the last status still is the one before `first`."""
+        poll = app.refresh
+
+        def refresh():
+            app.press(then)
+            poll()
+
+        with mock.patch.object(app, "refresh", refresh):
+            self.assertTrue(app.press(first))
+
+    def test_paper_row_right_after_the_shelf_row(self):
+        app = self.zeroed_app(measured=True)
+        app.open("plot_settings")
+        self.printer.gcodes.clear()
+        self.press_and_tap(app, "Ön raf", "Kâğıt yeri")
+        self.assertEqual(self.sent("OK_PLOT_HOVER"), [], "Klipper refuses it without a pen zero")
+        self.assertEqual((app.plot_step, app.plot_paper_wanted), ("zero", True))
+        self.assertTrue(app.press("Kâğıda değdi"))
+        self.assertEqual((app.plot_step, app.plot_paper_page), ("area", 1))
+        self.assertIsNotNone(self.buttons(app)["Bu köşe"].action)
+
+    def test_skip_right_after_the_pen_zero(self):
+        app = self.zeroed_app(measured=True)
+        app.plot_step = "done"
+        self.assertTrue(app.press("Kalem değiştir"))
+        self.assertTrue(app.press("İleri"))
+        app.plot_measure_wanted = True
+        self.printer.gcodes.clear()
+        self.press_and_tap(app, "Kâğıda değdi", "Atla")
+        self.assertEqual((app.plot_step, self.sent("OK_PLOT")), ("file", ["OK_PLOT_ZERO"]))
+
+    def test_old_macros_in_klipper_stop_the_plotter_mode(self):
+        """After an update Klipper runs the macros of before until it restarts."""
+        message = "Makrolar eski, yazıcıyı yeniden başlatın"
+        self.macro().pop("zero_z")
+        app = self.make_app()
+        app.plot_open()
+        self.printer.gcodes.clear()
+        self.assertTrue(app.press("İleri"))
+        self.assertEqual((app.plot_step, app.plot_active, app.message), ("prep", False, message))
+        self.assertEqual(self.printer.gcodes, [])
+        self.macro()["zero_z"] = 0.0
+        app.refresh()
+        self.assertTrue(app.press("İleri"))
+        self.assertEqual(app.plot_step, "pen")
+        app.plot_exit()
+
+        # updated with the pen in: the settings rows lead past the homing
+        for row in ("Kâğıt yeri", "Kalem yerini ölç"):
+            home = os.path.join(self.tmp.name, row)
+            self.zeroed_app(measured=True, rinkhals_home=home)
+            self.macro().pop("zero_z")
+            app = self.make_app(rinkhals_home=home)
+            app.plot_open()
+            app.open("plot_settings")
+            self.printer.gcodes.clear()
+            self.assertTrue(app.press(row))
+            self.assertEqual((app.plot_step, app.message, self.printer.gcodes), ("prep", message, []), row)
+            app.plot_exit()
+            self.macro()["zero_z"] = 0.0
+
+    def test_old_macros_start_no_drawing_after_an_update_past_the_homing(self):
+        app = self.zeroed_app(measured=True)
+        self.macro().pop("zero_z")
+        app.refresh()
+        app.plot_step, app.plot_dst_rel = "frame", "plotter-hazir/logo.gcode"
+        self.assertFalse(app.plot_start())
+        self.assertEqual((app.plot_step, app.message), ("frame", "Makrolar eski, yazıcıyı yeniden başlatın"))
+        self.assertNotEqual(self.printer.status["print_stats"].get("state"), "printing")
+        self.macro()["zero_z"] = 0.0
+        app.refresh()
+        self.assertTrue(app.plot_start())
+
     def test_settings_row_before_homing_leads_there_through_the_normal_steps(self):
         app = self.make_app()
         app.plot_open()
@@ -1757,211 +1955,824 @@ class PlotterPenMeasureTests(PlotterTestCase):
             _assert_layout_fits(self, app, "%s:plot_mark_no_zero" % lang)
 
 
+class PlotterPaperTests(PlotterTestCase):
+    """The pen shows two points of the right long edge of an A4 sheet; drawings go to their place on that sheet."""
 
-class PlotterAreaTests(PlotterTestCase):
-    """The writable area is shown once with the pen; drawings are fitted into it."""
+    A4_FILE = "G21\nG90\nG0 Z5\nG0 X%g Y%g\nG1 Z-1\nG1 X%g Y%g\nG0 Z5\n"
 
-    def config(self, app):
+    def config(self, app=None):
         with open(self.config_path(app), "r", encoding="utf-8") as fh:
             return json.load(fh)
 
-    def at_area(self, **kwargs):
-        kwargs.setdefault("measured", False)
-        kwargs.setdefault("area", None)
-        app = self.make_app(**kwargs)
+    def write_config(self, cfg):
+        path = self.config_path()
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(cfg, fh)
+
+    def zeroed(self, app):
+        """From the first page of the plotter through the pen zero."""
         app.plot_open()
+        if app.plot_pen_fitted:
+            self.assertTrue(app.press(app.tr("Kalemi çıkardım")))
         for text in ("İleri", "İleri", "Kâğıda değdi"):
             self.assertTrue(app.press(app.tr(text)), text)
-        self.assertEqual(app.plot_step, "area")
+        return app
+
+    def at_paper(self, front=False, **kwargs):
+        kwargs.setdefault("measured", False)
+        kwargs.setdefault("paper", None)
+        app = self.make_app(**kwargs)
+        app.plot_front = front
+        self.zeroed(app)
+        self.assertEqual((app.plot_step, app.plot_paper_page), ("area", 1))
         return app
 
     def pen(self):
         pos, pm = self.printer.status["gcode_move"]["position"], self.printer.status["gcode_macro _OK_PLOT"]
         return round(pos[0] + pm["offset_x"], 2), round(pos[1] + pm["offset_y"], 2)
 
-    def show(self, app, corners):
-        for x, y in corners:
-            px, py = self.pen()
-            self.printer.run_gcode("OK_PLOT_HOVER DX=%.3f DY=%.3f" % (x - px, y - py))
-            self.assertTrue(app.press(app.tr("Bu köşe")))
+    def put(self, x, y):
+        px, py = self.pen()
+        self.printer.run_gcode("OK_PLOT_HOVER DX=%.3f DY=%.3f" % (x - px, y - py))
+        self.assertEqual(self.pen(), (x, y), "the pen reaches this place")
 
-    def test_four_corners_once_then_never_again(self):
-        app = self.at_area()
-        self.assertEqual(self.pen(), (48.0, 5.0), "starts inside an A4 sheet at the front right corner, off the cutter")
-        self.assertIn("1 / 4", self.texts(app))
-        self.assertIsNone(self.buttons(app)["Geri"].action)
+    def show(self, app, front, rear, button="Bu köşe"):
+        self.assertEqual(app.plot_paper_page, 1)
+        self.put(*front)
+        self.assertTrue(app.press(app.tr(button)))
+        self.assertEqual(app.plot_paper_page, 2)
+        self.put(*rear)
+        self.assertTrue(app.press(app.tr("Tamam")))
 
-        self.printer.gcodes.clear()
-        self.assertTrue(app.press("50")); self.assertTrue(app.press("X+"))
-        self.assertTrue(app.press("1")); self.assertTrue(app.press("Y+")); self.assertTrue(app.press("X-"))
-        self.assertEqual(self.printer.gcodes, ["OK_PLOT_HOVER DX=50", "OK_PLOT_HOVER DY=1", "OK_PLOT_HOVER DX=-1"])
-        self.assertEqual(self.pen(), (97.0, 6.0))
+    def shown(self, first=(250.0, 0.0), rear=(250.0, 200.0), button="Bu köşe", **kwargs):
+        app = self.at_paper(**kwargs)
+        self.show(app, first, rear, button)
+        self.assertEqual(app.plot_paper_page, 3)
+        self.assertTrue(app.press(app.tr("Tamam")))
+        self.assertEqual((app.plot_step, app.plot_paper_mode), ("file", "shown"))
+        return app
 
-        self.assertTrue(app.press("Bu köşe"))
-        self.assertEqual(self.pen(), (250.0, 6.0), "the guess stops where the pen cannot go")
-        self.show(app, [(197.0, 6.0)])
-        self.assertIn("3 / 4", self.texts(app))
-        self.assertEqual(self.pen()[0], 197.0)
-        self.show(app, [(197.0, 106.0)])
-        self.assertEqual(self.pen(), (97.0, 106.0), "the last corner follows from the other three")
-        self.assertTrue(app.press("Bu köşe"))
-        self.assertEqual(app.plot_step, "file", "no pen measurement when the corners were shown")
-        self.assertEqual([round(v, 3) for v in app.plot_area_rect()], [147.0, 56.0, 100.0, 100.0, 0.0])
-        saved = self.config(app)
-        self.assertEqual(saved["plot_area_mode"], "points")
-        self.assertEqual(saved["plot_area_points"][0], [49.0, 62.0])
+    def assert_pose(self, app, want, places=6):
+        for got, value in zip(app.plot_paper_pose(), want):
+            self.assertAlmostEqual(got, value, places=places)
 
-        again = self.make_app(measured=False, area=None)
-        self.assertEqual(again.plot_area_rect(), app.plot_area_rect())
-        again.plot_open()
-        self.assertTrue(again.press("Kalemi çıkardım"))
-        for text in ("İleri", "İleri"):
-            self.assertTrue(again.press(text))
-        self.assertIn("OK_PLOT_GOTO_ZERO X=147.0 Y=56.0", self.printer.gcodes)
-        self.assertTrue(again.press("Kâğıda değdi"))
-        self.assertEqual(again.plot_step, "file")
+    def assert_pose_of_page_3(self, app, want):
+        for got, value in zip(app._plot_paper_result()[0], want):
+            self.assertAlmostEqual(got, value)
 
-    def test_skip_means_front_right_corner_and_stays(self):
-        app = self.at_area()
-        self.assertTrue(app.press("Atla"))
-        self.assertEqual(app.plot_step, "mark", "only this way needs the measured pen position")
-        self.assertIsNone(app.plot_area_rect())
-        self.assertEqual(self.config(app)["plot_area_mode"], "corner")
-        self.assertEqual(self.make_app(measured=False, area=None).plot_area_mode, "corner")
-        self.assertTrue(app.press("Atla"))
-        app.plot_step = "pen"
-        self.assertTrue(any("sağ ön köşesine" in t for t in self.texts(app)))
+    @staticmethod
+    def on_bed(pose, u, v):
+        c, s = math.cos(math.radians(pose[2])), math.sin(math.radians(pose[2]))
+        return pose[0] + c * u - s * v, pose[1] + s * u + c * v
 
-    def test_back_undoes_a_corner_and_leaves_a_saved_area_alone(self):
-        app = self.at_area()
-        self.show(app, [(60.0, 20.0)])
-        self.assertTrue(app.press("Geri"))
-        self.assertEqual((app.plot_corner_index, self.pen()), (0, (60.0, 20.0)))
-        self.show(app, [(60, 20), (200, 20), (200, 150), (60, 150)])
-        rect = app.plot_area_rect()
-        app.open("plot_settings")
-        self.assertIn("140 x 130 mm", [i.widget.sub for i in app.layout() if getattr(i.widget, "sub", None)])
-        self.assertTrue(app.press("Yazı alanı"))
-        self.assertEqual((app.plot_step, self.pen()), ("area", (60.0, 20.0)), "starts from the last area")
-        self.show(app, [(70, 20)])
-        self.assertTrue(app.press("Geri")); self.assertTrue(app.press("Geri"))
-        self.assertEqual((app.plot_step, app.plot_area_rect()), ("file", rect))
-
-    def test_corners_in_the_wrong_order_start_over(self):
-        app = self.at_area()
-        self.show(app, [(200, 20), (60, 20), (60, 150), (200, 150)])
-        self.assertEqual((app.plot_step, app.plot_corner_index, app.plot_area_mode), ("area", 0, ""))
-        self.assertIn("baştan gösterin", app.message)
-
-    def test_arrow_at_the_end_of_the_reach_says_so(self):
-        app = self.at_area()
-        self.assertTrue(app.press("50"))
-        self.assertTrue(app.press("Y-"))
-        self.assertEqual(self.pen()[1], 0.0)
-        self.assertIn("ileri gidemez", app.message)
-
-    def test_real_converter_fits_into_a_tilted_area_and_frame_is_tilted(self):
-        app = self.at_area()
+    def convert(self, app, x0, y0, x1, y1):
+        """Real converter; the app ends on the frame page."""
         app._plot_convert_cmd = None
         with open(os.path.join(self.gcodes_dir, "logo.gcode"), "w", encoding="utf-8") as fh:
-            fh.write("G21\nG90\nG0 Z5\nG0 X0 Y0\nG1 Z-1\nG1 X200 Y0\nG1 X200 Y100\nG1 X0 Y100\nG1 X0 Y0\nG0 Z5\n")
-        c, s = math.cos(math.radians(8)), math.sin(math.radians(8))
-        self.show(app, [(90 + c * x - s * y, 30 + s * x + c * y) for x, y in ((0, 0), (100, 0), (100, 80), (0, 80))])
+            fh.write(self.A4_FILE % (x0, y0, x1, y1))
+        app.plot_step = "file"
         app.refresh_files()
         self.assertTrue(app.press("logo.gcode"))
-        self.assertEqual(app.plot_step, "frame", app.plot_error)
-        res = app.plot_result
-        self.assertAlmostEqual(res["scale"], 0.5, places=2)
-        self.assertAlmostEqual(res["width"], 100.0, places=1)
-        self.assertAlmostEqual(res["angle"], 8.0, places=1)
-        self.assertTrue(any(t.startswith("%5") or t == "%50" for t in self.texts(app)))
+        self.assertEqual((app.plot_step, app.plot_error), ("frame", ""))
+        return app.plot_result
+
+    # ---- the whole way ----
+
+    def test_first_use_then_a_restart_asks_whether_the_paper_is_still_there(self):
+        app = self.make_app(measured=False, paper=None)
+        self.assertEqual(app.plot_paper_label(), "Ayarlanmadı")
+        app.plot_open()
+        self.assertTrue(app.press("İleri"))
+        self.assertTrue(any("A4'ü dik koyun" in t and "öne" in t for t in self.texts(app)))
+        self.assertTrue(app.press("İleri"))
+        self.assertIn("OK_PLOT_GOTO_ZERO", self.printer.gcodes, "nothing shown yet: middle of the table")
+        self.assertTrue(app.press("Kâğıda değdi"))
+        self.assertEqual((app.plot_step, self.pen()), ("area", (250.0, 0.0)), "where the right front corner should be")
+        self.assertIn("1 / 3", self.texts(app))
+        self.assertIn("Kalemi kâğıdın SAĞ ÖN köşesine getirin.", self.texts(app))
+        self.assertIsNone(self.buttons(app)["Geri"].action)
+        self.assertNotIn("Yalnız kenar", self.buttons(app))
+
+        self.printer.gcodes.clear()
+        for text in ("1", "X-", "Y+", "50", "Y+", "Y-"):
+            self.assertTrue(app.press(text), text)
+        self.assertEqual(self.printer.gcodes, [
+            "OK_PLOT_HOVER DX=-1", "OK_PLOT_HOVER DY=1", "OK_PLOT_HOVER DY=50", "OK_PLOT_HOVER DY=-50"])
+        self.assertTrue(app.press("Bu köşe"))
+        self.assertIn("2 / 3", self.texts(app))
+        self.assertIn("Kalem arkaya gitti. X- ve X+ ile kâğıdın SAĞ KENARINA hizalayın.", self.texts(app))
+        self.assertEqual(self.pen(), (249.0, 203.95), "same edge, as far to the rear as the pen gets")
+        self.assertNotIn("Atla", self.buttons(app))
+        self.assertTrue(app.press("1"))
+        for _ in range(3):
+            self.assertTrue(app.press("X-"))
+        self.assertTrue(app.press("Tamam"))
+
+        tilt = math.degrees(math.atan2(3.0, 202.95))
+        want = (249.0 - 210 * math.cos(math.radians(tilt)), 1.0 - 210 * math.sin(math.radians(tilt)), tilt)
+        texts = self.texts(app)
+        for text in ("3 / 3", "A4 bulundu", "0.8°", "210 x 203 mm"):
+            self.assertIn(text, texts)
+        self.assertNotIn("Ön kenar: raf", texts)
+        self.assertFalse(any("tablanın dışında" in t for t in texts))
+        self.assertEqual(app.plot_paper_mode, "", "not before Tamam")
+        self.assertNotIn("shown", self.config(app).values())
+
+        self.printer.gcodes.clear()
+        self.assertTrue(app.press("Köşeleri göster"))
+        nums = [float(v) for v in re.findall(r"[XY]\d=(\S+)", self.printer.gcodes[0])]
+        self.assertTrue(self.printer.gcodes[0].startswith("OK_PLOT_FRAME X1="))
+        front, rear = nums[:2], nums[2:4]
+        self.assertAlmostEqual(math.dist(front, (249.0, 1.0)), 0.0, places=2)
+        self.assertAlmostEqual(rear[1], 203.95, places=2)
+        self.assertEqual(app.plot_paper_page, 3)
+
+        self.assertTrue(app.press("Tamam"))
+        self.assertEqual(app.plot_step, "file", "a shown sheet needs no pen measurement")
+        self.assert_pose(app, want)
+        saved = self.config(app)
+        self.assertEqual((saved["plot_paper_mode"], saved["plot_paper_edge"]), ("shown", False))
+        for got, value in zip(saved["plot_paper"], (want[0] - 48.0, want[1] + 56.0, tilt)):
+            self.assertAlmostEqual(got, value, places=6)
+        self.assertEqual(app.plot_paper_label(), "A4, gösterildi")
+
+        again = self.make_app(measured=False, paper=None)
+        self.assert_pose(again, want)
+        again.plot_open()
+        self.assertTrue(again.press("Kalemi çıkardım"))
+        self.assertTrue(again.press("İleri"))
+        self.assertTrue(any("gösterdiğiniz yere" in t for t in self.texts(again)))
+        self.printer.gcodes.clear()
+        self.assertTrue(again.press("İleri"))
+        x, y = (float(v) for v in re.search(r"OK_PLOT_GOTO_ZERO X=(\S+) Y=(\S+)", "\n".join(self.printer.gcodes)).groups())
+        mid = [sum(c) / 4.0 for c in zip(*again._plot_paper_corners(again.plot_paper_pose()))]
+        self.assertAlmostEqual(math.dist((x, y), mid), 0.0, delta=0.1)
+        self.assertTrue(140 < x < 150 and 98 < y < 104, (x, y))
+        self.printer.gcodes.clear()
+        self.assertTrue(again.press("Kâğıda değdi"))
+        self.assertEqual((again.plot_step, again.plot_paper_page), ("area", 3))
+        self.assertIn("Kâğıt aynı yerde mi?", self.texts(again))
+        self.assertEqual(self.printer.gcodes, ["OK_PLOT_ZERO"], "the pen does not move for the question")
+        for text in ("Köşeleri göster", "Tamam"):
+            self.assertTrue(again.press(text), text)
+        self.assertEqual(again.plot_step, "file")
+        self.assert_pose(again, want)
+
+    def test_new_sheet_takes_a_lost_pen_zero_first(self):
+        """Typed during a drawing, another pen position voids the zero once the drawing is over."""
+        for mode in ("shown", "corner"):
+            app = self.shown(rinkhals_home=os.path.join(self.tmp.name, mode))
+            app.plot_paper_mode, app.plot_mark_skipped = mode, True
+            with mock.patch.dict(os.environ, {"FAKE_PLOT_MODE": "ok"}):
+                self.assertTrue(app.press("logo.gcode"))
+            self.assertTrue(app.press("Çizimi başlat"))
+            app.refresh()
+            self.assertTrue(app.set_plot_setting("plot_offset_x", 46.0))
+            self.printer.status["print_stats"]["state"] = "complete"
+            app.refresh()
+            self.assertEqual((app.plot_step, app.plot_paper_mode, app._plot_zero_invalid()), ("done", mode, True))
+            self.assertTrue(app.press("Yeni kâğıt"))
+            self.assertEqual(app.plot_step, "zero", mode)
+            self.assertTrue(app.press("Kâğıda değdi"))
+            if mode == "shown":
+                self.assertEqual((app.plot_step, app.plot_paper_page), ("area", 3))
+                for text in ("Köşeleri göster", "Tamam", "Baştan"):
+                    self.assertIsNotNone(self.buttons(app)[text].action, text)
+                self.assertTrue(app.press("Tamam"))
+            with mock.patch.dict(os.environ, {"FAKE_PLOT_MODE": "ok"}):
+                self.assertTrue(app.press("logo.gcode"))
+            self.assertIsNotNone(self.buttons(app)["Çizimi başlat"].action, "the file is chosen only once")
+            app.plot_exit()
+
+    def test_new_sheet_asks_for_a_shown_paper_only(self):
+        app = self.shown()
+        pose = app.plot_paper_pose()
+        app.plot_step = "done"
+        self.printer.gcodes.clear()
+        self.assertTrue(app.press("Yeni kâğıt"))
+        self.assertEqual((app.plot_step, app.plot_paper_page), ("area", 3))
+        self.assertIn("Kâğıt aynı yerde mi?", self.texts(app))
+        self.assertEqual(self.printer.gcodes, [])
+        self.assertTrue(app.press("Tamam"))
+        self.assertEqual((app.plot_step, app.plot_paper_pose()), ("file", pose))
+
+        app.plot_step = "done"
+        self.assertTrue(app.press("Yeni kâğıt"))
+        self.assertTrue(app.press("Baştan"))
+        self.show(app, (248.0, 5.0), (248.0, 200.0))
+        self.assertTrue(app.press("Tamam"))
+        self.assert_pose(app, (38.0, 5.0, 0.0))
+
+        app.plot_paper_skip()  # nothing to skip on the file page
+        self.assertEqual(app.plot_paper_mode, "shown")
+        app.plot_paper_mode, app.plot_step = "corner", "done"
+        self.assertTrue(app.press("Yeni kâğıt"))
+        self.assertEqual(app.plot_step, "file")
+
+    def test_skip_takes_the_corner_of_the_table_or_of_the_shelf(self):
+        app = self.at_paper()
+        app.plot_placement = "center"
+        self.assertTrue(app.press("Atla"))
+        self.assertIn("sağ ön köşeye", app.message)
+        self.assertEqual(app.plot_step, "mark", "only this way needs the measured pen position")
+        self.assertEqual((app.plot_paper_mode, app.plot_placement), ("corner", "center"))
+        self.assertEqual(self.config(app)["plot_paper_mode"], "corner")
+        self.assertEqual(app.plot_paper_pose(), (40.0, 0.0, 0.0))
+        self.assertEqual(app.plot_paper_label(), "A4, sağ ön köşe")
+        self.assertTrue(app.press("Atla"))
+        app.plot_step = "pen"
+        self.assertTrue(any("A4'ü dik koyun" in t for t in self.texts(app)))
+        self.assertTrue(app.press("İleri"))
+        self.assertTrue(app.press("Kâğıda değdi"))
+        self.assertEqual(app.plot_step, "file", "not asked again")
+        again = self.make_app(measured=False, paper=None)
+        self.assertEqual((again.plot_paper_mode, again.plot_placement), ("corner", "center"))
+
+        shelf = self.at_paper(front=True, rinkhals_home=os.path.join(self.tmp.name, "shelf"))
+        self.assertTrue(shelf.press("Atla"))
+        self.assertIn("rafın ön kenarına", shelf.message)
+        self.assertEqual(shelf.plot_step, "file", "the nozzle must not come down onto the board")
+        self.assertEqual(shelf.plot_paper_pose(), (40.0, -76.5, 0.0))
+        self.assertEqual(shelf.plot_paper_label(), "A4, raf kenarı")
+
+    def test_back_on_page_2_and_page_1(self):
+        app = self.at_paper()
+        self.assertFalse(app.plot_paper_back(), "never set: there is nothing to go back to")
+        self.put(245.0, 10.0)
+        self.assertTrue(app.press("Bu köşe"))
+        self.assertTrue(app.press("Geri"))
+        self.assertEqual((app.plot_paper_page, self.pen()), (1, (245.0, 10.0)), "back at the first point")
+        self.assertIsNone(self.buttons(app)["Geri"].action)
+        self.show(app, (245.0, 10.0), (240.0, 200.0))
+        self.assertTrue(app.press("Tamam"))
+        pose, saved = app.plot_paper_pose(), self.config(app)
+
+        app.open("plot_settings")
+        self.assertIn("A4, gösterildi", [i.widget.sub for i in app.layout() if getattr(i.widget, "sub", None)])
+        self.assertTrue(app.press("Kâğıt yeri"))
+        self.assertEqual((app.plot_step, app.plot_paper_page, self.pen()), ("area", 1, (245.0, 10.0)),
+                         "starts from the last sheet")
+        self.assertTrue(app.press("Bu köşe"))
+        x, y = self.pen()
+        self.assertEqual(y, 203.95)
+        self.assertAlmostEqual(x, 245.0 - 193.95 * 5.0 / 190.0, places=1, msg="along the edge of the last sheet")
+        self.assertTrue(app.press("Geri"))
+        self.assertTrue(app.press("Geri"))
+        self.assertEqual((app.plot_step, app.plot_paper_mode, app.plot_paper_pose()), ("file", "shown", pose))
+        self.assertEqual(self.config(app), saved)
+        self.assertFalse(app.plot_paper_wanted)
+
+    def test_result_page_keeps_the_old_sheet_until_ok(self):
+        app = self.shown()
+        pose, saved = app.plot_paper_pose(), self.config(app)
+        app.plot_start_paper()
+        self.show(app, (240.0, 20.0), (240.0, 200.0))
+        self.assertEqual(app.plot_paper_page, 3)
+        self.assertIn("A4 bulundu", self.texts(app))
+        self.assertEqual((app.plot_paper_pose(), self.config(app)), (pose, saved))
+        self.printer.gcodes.clear()
+        self.assertTrue(app.press("Köşeleri göster"))
+        self.assertIn("X1=240.00 Y1=20.00", self.printer.gcodes[0], "the corners of the new one")
+        self.assertTrue(app.press("Baştan"))
+        self.assertEqual((app.plot_paper_page, self.pen()), (1, (250.0, 0.0)))
+        self.assertTrue(app.press("Geri"))
+        self.assertEqual((app.plot_step, app.plot_paper_pose(), self.config(app)), ("file", pose, saved))
+
+        app.plot_start_paper()
+        self.show(app, (240.0, 20.0), (240.0, 200.0))
+        self.printer.status["toolhead"]["homed_axes"] = ""
+        app.refresh()
+        self.assertEqual((app.plot_step, app.plot_paper_pose()), ("prep", pose), "motors off: not kept")
+        again = self.make_app(measured=False, paper=None)
+        self.assertEqual(again.plot_paper_pose(), pose)
+
+    def test_points_that_are_no_right_edge_start_over(self):
+        message = "Noktalar A4 kâğıda uymuyor. Kâğıdın SAĞ kenarını gösterin"
+        app = self.at_paper()
+        bad = {
+            "left edge": ((40.0, 0.0), (40.0, 200.0)),
+            "too close": ((250.0, 0.0), (250.0, 90.0)),
+            "too skewed": ((250.0, 0.0), (190.0, 200.0)),
+            "wrong way round": ((250.0, 200.0), (250.0, 0.0)),
+        }
+        for name, points in bad.items():
+            self.show(app, *points)
+            self.assertEqual((app.plot_step, app.plot_paper_page, app.plot_paper_mode), ("area", 1, ""), name)
+            self.assertIn(message, self.texts(app), name)
+            self.assertEqual(self.pen(), (250.0, 0.0), name)
+        self.show(app, (250.0, 0.0), (250.0, 200.0))
+        self.assertNotIn(message, self.texts(app))
+        self.assertTrue(app.press("Tamam"))
+        pose = app.plot_paper_pose()
+        app.plot_start_paper()
+        self.show(app, *bad["left edge"])
+        self.assertEqual((app.plot_paper_page, app.plot_paper_pose()), (1, pose), "the old sheet stays")
+        self.assertIsNotNone(self.buttons(app)["Geri"].action)
+
+    def test_arrows_reach_every_axis_limit_on_both_pages(self):
+        for front in (False, True):
+            app = self.at_paper(front=front, rinkhals_home=os.path.join(self.tmp.name, "lim_%d" % front))
+            for page in (1, 2):
+                if page == 2:
+                    self.put(250.0, 0.0)
+                    self.assertTrue(app.press("Bu köşe"))
+                self.assertEqual(app.plot_paper_page, page)
+                self.assertTrue(app.press("50"))
+                for arrow, axis, limit in (("X-", 0, 28.55), ("X+", 0, 326.45), ("Y-", 1, -61.95), ("Y+", 1, 203.95)):
+                    app.message = ""
+                    for _ in range(8):
+                        self.assertTrue(app.press(arrow))
+                    self.assertEqual(self.pen()[axis], limit, (front, page, arrow))
+                    self.assertIn("ileri gidemez", app.message)
+
+    # ---- front shelf ----
+
+    def test_front_shelf_edge_and_corner_buttons(self):
+        app = self.at_paper(front=True)
+        self.assertEqual(self.pen(), (250.0, -61.95), "the corner at Y -76.5 is out of reach")
+        self.assertTrue(any("Yetişmiyorsa yalnız sağ kenara hizalayın." in t for t in self.texts(app)))
+        self.assertTrue(app.press("Yalnız kenar"))
+        self.assertEqual(self.pen(), (250.0, 203.95))
+        self.assertTrue(app.press("Tamam"))
+        self.assertIn("Ön kenar: raf", self.texts(app))
+        self.assertIn("210 x 266 mm", self.texts(app))
+        self.assertFalse(any("tablanın dışında" in t for t in self.texts(app)), "the shelf carries the paper there")
+        self.assertTrue(app.press("Tamam"))
+        self.assertTrue(app.plot_paper_edge)
+        self.assert_pose(app, (40.0, -76.5, 0.0))
+
+        # a point that is a little off the limit does not become a corner by itself
+        app.plot_start_paper()
+        self.show(app, (250.0, -60.0), (250.0, 193.0), "Yalnız kenar")
+        self.assertTrue(app.press("Tamam"))
+        self.assert_pose(app, (40.0, -76.5, 0.0))
+
+        app.plot_start_paper()
+        self.show(app, (246.0, -50.0), (246.0, 190.0), "Bu köşe")
+        self.assertNotIn("Ön kenar: raf", self.texts(app))
+        self.assertTrue(app.press("Tamam"))
+        self.assertFalse(app.plot_paper_edge)
+        self.assert_pose(app, (36.0, -50.0, 0.0))
+
+        # and at the limit it is one when the user says so
+        app.plot_start_paper()
+        self.show(app, (246.0, -61.95), (246.0, 203.95), "Bu köşe")
+        self.assert_pose_of_page_3(app, (36.0, -61.95, 0.0))
+        self.assertTrue(app.press("Baştan"))
+        self.assertTrue(app.press("Geri"))
+        again = self.make_app(measured=False, paper=None)
+        self.assertTrue(again.plot_front)
+        self.assert_pose(again, (36.0, -50.0, 0.0))
+
+    def test_front_shelf_toggle_starts_over_and_draws_in_front_of_the_table(self):
+        app = self.shown()
+        app.open("plot_settings")
+        self.printer.gcodes.clear()
+        self.assertTrue(app.press("Ön raf"))
+        self.assertTrue(app.plot_front and self.config(app)["plot_front"])
+        self.assertTrue(any(re.search(r"^OK_PLOT_MODE ENABLE=1 PEN=1 .* FRONT=60$", g, re.M) for g in self.printer.gcodes),
+                        self.printer.gcodes)
+        self.assertEqual(self.printer.status["gcode_macro _OK_PLOT"]["front"], 60.0)
+        # the paper lies higher and elsewhere now: neither the old pen zero nor the old sheet may be used
+        self.assertEqual((app.plot_step, app.plot_paper_mode, app.plot_paper), ("pen", "", None))
+        self.assertEqual((self.config(app)["plot_paper_mode"], self.config(app)["plot_paper"]), ("", None))
+        self.assertTrue(any(g.endswith("OK_PLOT_PRESENT") for g in self.printer.gcodes), self.printer.gcodes)
+        app.refresh()
+        self.assertTrue(app._plot_zero_invalid())
+        app.back()
+        self.assertTrue(any("arkaya" in t and "rafın ön kenarına" in t for t in self.texts(app)),
+                        "says where shelf, spacer, board and paper go")
+        self.assertTrue(app.press("İleri")); app.refresh()
+        self.assertTrue(app.press("Kâğıda değdi")); app.refresh()
+        self.show(app, (250.0, -61.95), (250.0, 203.95), "Yalnız kenar")
+        self.assertTrue(app.press("Tamam"))
+        res = self.convert(app, 10, 20, 200, 270)
+        self.assertEqual((res["placed"], res["scale"], res["min"], res["max"]),
+                         ("page", 1.0, [50.0, -56.5], [240.0, 193.5]))
+
+        # a screen restart keeps it, and leaving asks for the shelf too: a print would run into it
+        self.assertTrue(self.make_app(measured=False, paper=None).plot_front)
+        app.plot_step = "pen"
+        self.assertTrue(any("yerine koyup" in t for t in self.texts(app)))
+        app.plot_request_exit()
+        for part in ("rafı", "takozu", "altlığı"):
+            self.assertIn(part, app.modal.text)
+
+        app.modal = None
+        self.printer.gcodes.clear()
+        self.assertTrue(app.plot_toggle_front())
+        self.assertTrue(app.plot_front, "asks first whether shelf, spacer and board are off the table")
+        self.assertIn("takozu", app.modal.text)
+        self.assertEqual(self.printer.gcodes, [])
+        self.assertTrue(app.press("Çıkardım"))
+        self.assertFalse(app.plot_front)
+        self.assertTrue(any("FRONT=0" in g for g in self.printer.gcodes), self.printer.gcodes)
+        self.assertEqual((app.plot_step, app.plot_paper_mode), ("pen", ""))
+        self.assertEqual(app.plot_paper_pose(), (40.0, 0.0, 0.0))
+
+    def test_front_shelf_never_offers_the_nozzle_measurement(self):
+        """The nozzle comes down to 2 mm above the table there, into the board."""
+        app = self.at_paper()
+        app.plot_toggle_front(); app.refresh()
+        self.assertFalse(app.plot_start_measure())
+        self.assertTrue(app.press("İleri")); app.refresh()
+        self.assertTrue(app.press("Kâğıda değdi")); app.refresh()
+        self.assertTrue(app.press("Atla"))
+        self.assertEqual(app.plot_step, "file")
+
+    # ---- the pen position changes after the sheet was shown ----
+
+    def test_first_pen_position_keeps_the_sheet_a_later_one_asks_again(self):
+        app = self.shown((245.0, 10.0), (240.0, 200.0))
+        x, y, tilt = app.plot_paper_pose()
+        self.assertFalse(app.plot_offset_measured)
+        self.assertTrue(app.set_plot_setting("plot_offset_x", 50.0))
+        self.assert_pose(app, (x + 2.0, y, tilt))
+        self.assertEqual((app.plot_step, app.plot_paper_mode), ("zero", "shown"))
+        self.assertTrue(app.press("Kâğıda değdi"))
+        self.assertEqual(app.plot_paper_page, 3)
+        self.assertTrue(app.press("Tamam"))
+
+        self.assertTrue(app.set_plot_setting("plot_offset_x", 50.1))
+        self.assertEqual(app.plot_paper_mode, "shown", "0.1 mm is the same pen")
+        self.assertTrue(app.set_plot_setting("plot_lift", 4.0))
+        self.assertTrue(app.set_plot_setting("plot_offset_y", -56.3))
+        self.assertEqual((app.plot_paper_mode, app.plot_paper, app.plot_step), ("", None, "zero"))
+        self.assertEqual(self.config(app)["plot_paper_mode"], "")
+        self.assertTrue(app.press("Kâğıda değdi"))
+        self.assertEqual((app.plot_step, app.plot_paper_page), ("area", 1))
+        self.assertAlmostEqual(self.pen()[0], 250.0, places=1)
+        self.assertAlmostEqual(self.pen()[1], 0.0, places=1)
+
+        app.plot_paper_skip()
+        self.assertTrue(app.set_plot_setting("plot_offset_y", -50.0))
+        self.assertEqual(app.plot_paper_mode, "corner", "the corner of the table does not move")
+
+    def test_first_pen_position_is_typed_as_two_numbers(self):
+        for front in (False, True):
+            app = self.shown((250.0, 0.0), (250.0, 200.0), "Yalnız kenar" if front else "Bu köşe", front=front,
+                             rinkhals_home=os.path.join(self.tmp.name, "typed_%d" % front))
+            x, y, _ = app.plot_paper_pose()
+            for name, value in (("x", 50.0), ("y", -54.0), ("x", 51.0)):
+                self.assertTrue(app.set_plot_setting("plot_offset_" + name, value))
+                self.assertEqual((app.plot_step, app.plot_paper_mode), ("zero", "shown"), (front, name, value))
+            self.assert_pose(app, (x + 3.0, y if front else y + 2.0, 0.0))
+            self.assertTrue(app.press("Kâğıda değdi"))
+            self.assertEqual((app.plot_step, app.plot_paper_page), ("area", 3))
+            self.assertTrue(app.set_plot_setting("plot_offset_y", -56.0))
+            self.assertEqual(app.plot_paper_mode, "", "entered and zeroed: from here on it is another pen")
+            app.plot_exit()
+
+    def test_measured_pen_position_follows_the_same_rule(self):
+        app = self.shown()
+        for first in (True, False):
+            self.assertTrue(app.plot_start_measure())
+            for text in ("+ çiz", "Kalemi çıkardım", "Çıkardım", "Nozülü indir", "5", "X+", "Tamam", "İleri", "Kâğıda değdi"):
+                self.assertTrue(app.press(text), text)
+            self.assertEqual((app.plot_step, app.plot_paper_page, app.plot_paper_mode),
+                             ("area", 3, "shown") if first else ("area", 1, ""))
+            if first:
+                self.assertEqual(app.plot_offset_x, 53.0)
+                self.assert_pose(app, (45.0, 0.0, 0.0))
+                self.assertTrue(app.press("Tamam"))
+
+    def test_shelf_edge_follows_the_pen_position_along_the_edge(self):
+        app = self.shown((250.0, -61.95), (240.0, 200.0), "Yalnız kenar", front=True)
+        pose = app.plot_paper_pose()
+        tilt = math.atan2(10.0, 261.95)
+        self.assertAlmostEqual(math.radians(pose[2]), tilt)
+        front = self.on_bed(pose, 210.0, 0.0)
+        self.assertAlmostEqual(front[1], -76.5)
+        app.plot_offset_measured = False
+        self.assertTrue(app.set_plot_setting("plot_offset_y", -50.0))
+        self.assertEqual(app.plot_paper_mode, "shown")
+        now = self.on_bed(app.plot_paper_pose(), 210.0, 0.0)
+        self.assertAlmostEqual(now[1], -76.5, msg="the front edge still lies at the front edge of the shelf")
+        # the edge itself is where the nozzle was: 6 mm further to the rear for the pen, at the same X
+        self.assertAlmostEqual(now[0] - front[0], 6.0 * math.tan(tilt))
+        again = self.make_app(measured=False, paper=None)
+        self.assertAlmostEqual(self.on_bed(again.plot_paper_pose(), 210.0, 0.0)[0], now[0])
+
+    def test_pen_position_changed_during_a_drawing_reaches_klipper_afterwards(self):
+        app = self.shown()
+        app.plot_offset_measured = True
+        with mock.patch.dict(os.environ, {"FAKE_PLOT_MODE": "ok"}):
+            self.assertTrue(app.press("logo.gcode"))
+        self.assertTrue(app.press("Çizimi başlat"))
+        app.refresh()
+        self.printer.gcodes.clear()
+        self.assertTrue(app.set_plot_setting("plot_offset_x", 60.0))
+        self.assertEqual(self.printer.gcodes, [])
+        self.printer.status["print_stats"]["state"] = "complete"
+        app.refresh()
+        self.assertEqual(app.plot_step, "done")
+        self.assertIn("OFFSET_X=60.00", "\n".join(self.printer.gcodes))
+        self.assertTrue(app._plot_zero_invalid(), "known at once, not at the next poll")
+        self.assertTrue(app.press("Yeni kâğıt"))
+        self.assertEqual(app.plot_step, "zero")
+        self.assertTrue(app.press("Kâğıda değdi"))
+        self.assertEqual((app.plot_step, app.plot_paper_page, self.pen()), ("area", 1, (250.0, 0.0)))
+
+    def test_skipping_the_measurement_still_asks_for_the_sheet(self):
+        app = self.shown((230.0, 20.0), (230.0, 200.0))
+        pose = app.plot_paper_pose()
+        app = self.make_app(measured=False, paper=None)  # a restart: the paper may have been moved
+        app.plot_open()
+        self.assertTrue(app.press("Kalemi çıkardım"))
+        app.open("plot_settings")
+        self.assertTrue(app.press("Kalem yerini ölç"))
+        for text in ("İleri", "İleri", "Kâğıda değdi"):
+            self.assertTrue(app.press(text), text)
+        self.assertEqual(app.plot_step, "mark")
+        self.printer.gcodes.clear()
+        self.assertTrue(app.press("Atla"))
+        self.assertEqual((app.plot_step, app.plot_paper_page, app.plot_paper_pose()), ("area", 3, pose))
+        self.assertIn("Kâğıt aynı yerde mi?", self.texts(app))
+        self.assertEqual(self.printer.gcodes, [])
+        self.assertTrue(app.press("Tamam"))
+        self.assertEqual(app.plot_step, "file")
+
+        app = self.make_app(measured=False, paper=None, rinkhals_home=os.path.join(self.tmp.name, "new"))
+        app.plot_pen_fitted = False
+        app.plot_open()
+        for text in ("Kâğıt yeri", "Kalem yerini ölç"):
+            app.open("plot_settings")
+            self.assertTrue(app.press(text), text)
+        for text in ("İleri", "İleri", "Kâğıda değdi", "Atla"):
+            self.assertTrue(app.press(text), text)
+        self.assertEqual((app.plot_step, app.plot_paper_page, self.pen()), ("area", 1, (250.0, 0.0)))
+        self.show(app, (250.0, 0.0), (250.0, 200.0))
+        self.assertTrue(app.press("Tamam"))
+        self.assertEqual((app.plot_step, app.plot_paper_mode, app.plot_paper_wanted), ("file", "shown", False))
+
+        self.assertTrue(app.plot_start_measure())
+        self.printer.status["gcode_macro _OK_PLOT"]["zero_valid"] = 0
+        app.refresh()
+        self.assertTrue(app.press("Atla"))
+        self.assertEqual(app.plot_step, "zero", "no page whose buttons are all locked")
+        self.assertTrue(app.press("Kâğıda değdi"))
+        self.assertEqual((app.plot_step, app.plot_paper_page), ("area", 3))
+
+    # ---- settings of older versions ----
+
+    def test_old_settings_become_an_a4_sheet(self):
+        points = [[-8.0, 61.0], [197.0, 61.0], [197.0, 259.0], [-8.0, 259.0]]
+        cases = (
+            ({"plot_placement": "center"}, ("", "page")),
+            ({"plot_placement": "keep"}, ("", "page")),
+            ({"plot_area_mode": "corner", "plot_area_points": [], "plot_placement": "center"}, ("corner", "page")),
+            ({"plot_area_mode": "points", "plot_area_points": points, "plot_placement": "keep"}, ("", "page")),
+            ({"plot_area_mode": "corner", "plot_paper_mode": "", "plot_placement": "center"}, ("", "center")),
+            ({"plot_area_mode": "points", "plot_paper_mode": "corner", "plot_placement": "page"}, ("corner", "page")),
+            ({"plot_paper_mode": "corner"}, ("corner", "page")),
+        )
+        for cfg, want in cases:
+            self.write_config(cfg)
+            app = self.make_app(measured=False, paper=None)
+            self.assertEqual((app.plot_paper_mode, app.plot_placement), want, cfg)
+
+    def test_old_skip_does_not_come_back_after_the_shelf_was_switched(self):
+        self.write_config({"plot_area_mode": "corner", "plot_area_points": [], "plot_placement": "center"})
+        app = self.make_app(measured=False, paper=None)
+        self.assertEqual(app.plot_paper_mode, "corner")
+        self.assertTrue(app.plot_toggle_front())
+        again = self.make_app(measured=False, paper=None)
+        self.assertEqual((again.plot_front, again.plot_paper_mode, again.plot_placement), (True, "", "page"))
+
+    def test_broken_saved_sheet_is_asked_again(self):
+        good = {"plot_paper_mode": "shown", "plot_paper": [-8.0, 56.0, 2.0], "plot_paper_edge": False}
+        for bad in ([1, 2], "x", None, 5, [["a"], 1, 2], [-8.0, 56.0, 40.0], [900.0, 56.0, 0.0], [-8.0, float("nan"), 0.0],
+                    [float("nan"), 56.0, 0.0], [-8.0, 56.0, float("inf")]):
+            self.write_config(dict(good, plot_paper=bad))
+            app = self.make_app(measured=False, paper=None)
+            self.assertEqual((app.plot_paper_mode, app.plot_paper), ("", None), bad)
+            self.assertEqual(app.plot_paper_pose(), (40.0, 0.0, 0.0))
+        self.write_config(good)
+        self.assert_pose(self.make_app(measured=False, paper=None), (40.0, 0.0, 2.0))
+
+    def test_placement_is_the_users_and_survives_a_restart(self):
+        app = self.at_paper()
+        self.assertEqual(app.plot_placement, "page")
+        app.plot_toggle_placement()
+        self.show(app, (250.0, 0.0), (250.0, 200.0))
+        self.assertTrue(app.press("Tamam"))
+        self.assertEqual(app.plot_placement, "center")
+        app = self.make_app(measured=False, paper=None)
+        self.assertEqual(app.plot_placement, "center")
+        app.plot_toggle_placement()
+        self.assertEqual(self.make_app(measured=False, paper=None).plot_placement, "page")
+
+    # ---- conversion ----
+
+    def test_converter_gets_sheet_and_reach_and_the_cache_follows_them(self):
+        app = self.at_paper(front=True)
+        self.assertTrue(app.press("Atla"))
+        rels, before = [], 0
+
+        def converted():
+            with mock.patch.dict(os.environ, {"FAKE_PLOT_MODE": "ok", "FAKE_PLOT_LOG": self.conv_log}):
+                self.assertTrue(app.plot_convert_file("logo.gcode"), app.plot_error)
+            with open(self.conv_log, "r", encoding="utf-8") as fh:
+                calls = [json.loads(ln) for ln in fh]
+            rels.append(app.plot_dst_rel)
+            return calls[-1]["payload"], len(calls)
+
+        payload, n = converted()
+        self.assertEqual(payload["paper"], [40.0, -76.5, 0.0], "a skipped sheet is named too")
+        self.assertEqual(payload["area"], [28.55, -61.95, 326.45, 203.95])
+        self.assertEqual((payload["settings"]["placement"], payload["settings"]["offset_x"]), ("page", 48.0))
+        self.assertNotIn("rect", payload)
+        self.assertEqual(converted()[1], n, "same sheet: from the cache")
+        for paper in ((-8.0, -5.0, 0.0), (-8.0, -5.0, 0.01), (-8.5, -5.0, 0.0)):
+            app.plot_paper_mode, app.plot_paper = "shown", paper
+            payload, before = converted()
+            self.assertEqual(payload["paper"], [paper[0] + 48.0, paper[1] - 56.0, paper[2]])
+        self.assertEqual(before, n + 3)
+        self.assertEqual(len(set(rels)), 4)
+
+    def test_file_is_drawn_where_it_is_on_the_shown_sheet(self):
+        tilt = math.radians(3.0)
+        rear = 200.0
+        app = self.shown((245.0, 5.0), (round(245.0 - (rear - 5.0) * math.tan(tilt), 2), rear))
+        pose = app.plot_paper_pose()
+        self.assertAlmostEqual(pose[2], 3.0, places=2)
+        res = self.convert(app, 30, 20, 180, 150)
+        self.assertEqual((res["placed"], res["scale"], res["turned"], res["off_page"]), ("page", 1.0, False, False))
+        for corner, (u, v) in zip(res["corners"], ((30, 20), (180, 20), (180, 150), (30, 150))):
+            self.assertAlmostEqual(math.dist(corner, self.on_bed(pose, u, v)), 0.0, places=2)
+        self.assertIn("Çizgi sayısı", self.texts(app))
+        self.assertIn("A4'teki yer", self.buttons(app))
         self.printer.gcodes.clear()
         self.assertTrue(app.press("Çerçeveyi göster"))
         self.assertRegex(self.printer.gcodes[0], r"^OK_PLOT_FRAME X1=\S+ Y1=\S+ X2=\S+ Y2=\S+ X3=\S+ Y3=\S+ X4=\S+ Y4=\S+$")
 
-    def test_shown_area_is_used_whatever_the_placement_was(self):
-        """23 Dec: the placement was "in the file", so every file was refused after the area had been shown."""
-        app = self.at_area()
-        app.plot_placement = "keep"
-        self.show(app, [(57.0, 0.0), (250.0, 0.0), (250.0, 198.0), (57.0, 198.0)])
-        self.assertEqual(app.plot_placement, "center")
-        self.assertEqual(self.config(app)["plot_placement"], "center")
+    def test_frame_of_a_drawing_on_the_very_limit_is_not_refused(self):
+        """0.01 mm over the reach is drawn where it is, held at the limit; so is its frame."""
+        for front, (y0, y1) in ((False, (50.0, 203.96)), (True, (14.54, 100.0))):
+            app = self.shown((250.0, 0.0), (250.0, 200.0), "Yalnız kenar" if front else "Bu köşe", front=front,
+                             rinkhals_home=os.path.join(self.tmp.name, "limit_%d" % front))
+            res = self.convert(app, 20, y0, 120, y1)
+            self.assertEqual((res["placed"], res["scale"], res["angle"]), ("page", 1.0, 0.0))
+            self.assertTrue(app.press("Çerçeveyi göster"))
+            self.assertEqual(app.message, "Çerçeve gösterildi", front)
+            app.plot_exit()
 
-        app.plot_placement = "keep"  # as saved on that printer
-        app._plot_convert_cmd = None
-        for w, h, x, y in ((100, 120, 0, 0), (150, 165, 0, 0), (900, 700, -400, -300), (50, 50, 80, 60)):
-            with open(os.path.join(self.gcodes_dir, "logo.gcode"), "w", encoding="utf-8") as fh:
-                fh.write("G21\nG90\nG0 Z5\nG0 X%d Y%d\nG1 Z-1\nG1 X%d Y%d\nG0 Z5\n" % (x, y, x + w, y + h))
-            app.plot_step = "file"
-            app.refresh_files()
-            self.assertTrue(app.press("logo.gcode"))
-            self.assertEqual((app.plot_step, app.plot_error), ("frame", ""))
-            lo, hi = app.plot_result["min"], app.plot_result["max"]
-            self.assertTrue(57 <= lo[0] and 0 <= lo[1] and hi[0] <= 250 and hi[1] <= 198, (lo, hi))
-            self.assertEqual(app.plot_result["placed"], "keep" if x == 80 else "center")
-        self.assertEqual(lo, [80.0, 60.0])
+    def test_frame_card_says_what_happened_to_the_drawing(self):
+        app = self.shown()
+        self.convert(app, 10, 20, 200, 277)
+        texts = self.texts(app)
+        self.assertIn("Kaydı 46 mm, %79", texts)
+        self.assertNotIn("Çizgi sayısı", texts)
+        self.assertIn("Boyut", texts)
+        self.convert(app, 10, 150, 100, 250)
+        self.assertIn("Kaydı 46 mm", self.texts(app))
+        self.assertTrue(app.press("A4'teki yer"))
+        self.assertIn("Ortala", self.buttons(app))
+        self.assertEqual((app.plot_result["placed"], app.plot_result["shift"]), ("center", 0.0))
+        self.assertIn("Çizgi sayısı", self.texts(app), "centred, not moved")
+        self.convert(app, 10, 20, 200, 277)
+        self.assertIn("Küçültüldü: %79", self.texts(app))
+        self.assertTrue(app.press("Ortala"))
+        self.assertIn("A4'teki yer", self.buttons(app))
 
-    def test_offset_typed_after_the_area_never_refuses_files(self):
-        app = self.at_area()
-        self.show(app, [(57, 0), (250, 0), (250, 200), (57, 200)])
-        for x, y in ((90.0, -90.0), (-90.0, 90.0), (60.0, 0.0)):
-            app.plot_offset_x, app.plot_offset_y = x, y
-            rect, area = app.plot_area_rect(), app.plot_area()
-            self.assertIsNotNone(rect)
-            self.assertGreaterEqual(rect[0] - rect[2] / 2, area[0] - 1e-6)
-            self.assertLessEqual(rect[0] + rect[2] / 2, area[2] + 1e-6)
-            self.assertGreaterEqual(rect[1] - rect[3] / 2, area[1] - 1e-6)
-            self.assertLessEqual(rect[1] + rect[3] / 2, area[3] + 1e-6)
+        res = self.convert(app, 10, 10, 287, 100)
+        self.assertTrue(res["turned"])
+        texts = self.texts(app)
+        self.assertIn("Boyut (90° döndü)", texts)
+        self.assertIn("%.0f x %.0f mm" % (res["width"], res["height"]), texts)
+        self.assertGreater(res["width"], res["height"])
 
-    def test_new_offset_keeps_the_nozzle_corners(self):
-        app = self.at_area()
-        self.show(app, [(60, 20), (200, 20), (200, 150), (60, 150)])
-        app.set_plot_setting("plot_offset_x", 50.0)
-        self.assertEqual([round(v, 2) for v in app.plot_area_rect()], [132.0, 85.0, 140.0, 130.0, 0.0])
+    def test_file_without_a4_coordinates_is_reported_and_the_button_keeps_the_setting(self):
+        app = self.shown()
+        for x0, y0, x1, y1 in ((-400, -300, 500, 400), (-50, 0, 50, 60)):
+            app.notify("", 0)
+            res = self.convert(app, x0, y0, x1, y1)
+            self.assertTrue(res["off_page"])
+            self.assertEqual(app.message, "Dosya A4 sayfasına göre değil, ortalandı")
+            self.assertIn("A4'teki yer", self.buttons(app))
+        app.notify("", 0)
+        self.convert(app, 10, 10, 50, 60)
+        self.assertEqual(app.message, "")
 
-    def test_motors_off_and_failed_move(self):
-        app = self.at_area()
+    # ---- the paper beside the table ----
+
+    def test_warning_when_the_paper_hangs_off_the_table(self):
+        def lines(app):
+            return [t for t in self.texts(app) if "tablanın dışında" in t]
+
+        app = self.at_paper()
+        for front, rear, want in (
+            ((252.9, 0.0), (252.9, 200.0), []),
+            ((257.0, 0.0), (257.0, 200.0), ["Kâğıdın 7 mm'si tablanın dışında"]),
+            ((250.0, -2.9), (250.0, 200.0), []),
+            ((250.0, -20.0), (250.0, 200.0), ["Kâğıdın 20 mm'si tablanın dışında"]),
+            ((250.0, 5.0), (260.0, 203.95), ["Kâğıdın 10 mm'si tablanın dışında"]),
+        ):
+            self.show(app, front, rear)
+            self.assertEqual(lines(app), want, (front, rear))
+            self.assertIsNotNone(self.buttons(app)["Tamam"].action, "only a warning")
+            self.assertTrue(app.press("Baştan"))
+
+        shelf = self.at_paper(front=True, rinkhals_home=os.path.join(self.tmp.name, "warn"))
+        self.show(shelf, (250.0, -61.95), (250.0, 200.0), "Yalnız kenar")
+        self.assertEqual(lines(shelf), [])
+        self.assertTrue(shelf.press("Baştan"))
+        self.show(shelf, (256.0, -61.95), (256.0, 200.0), "Yalnız kenar")
+        self.assertEqual(lines(shelf), ["Kâğıdın 6 mm'si tablanın dışında"])
+
+    # ---- trouble ----
+
+    def test_motors_off_failed_move_and_lost_zero(self):
+        app = self.at_paper()
         self.printer.fail_next_gcode = "klipper says no"
         self.assertTrue(app.press("X+"))
-        self.assertEqual(app.plot_step, "area")
+        self.assertEqual((app.plot_step, app.plot_paper_page), ("area", 1))
+        self.printer.status["gcode_macro _OK_PLOT"]["zero_valid"] = 0
+        app.refresh()
+        self.assertIsNone(self.buttons(app)["Bu köşe"].action)
+        self.assertFalse(app.plot_paper_front())
+        self.printer.status["gcode_macro _OK_PLOT"]["zero_valid"] = 1
+        app.refresh()
+        self.show(app, (250.0, 0.0), (250.0, 200.0))
+        self.printer.status["gcode_macro _OK_PLOT"]["zero_valid"] = 0
+        app.refresh()
+        self.assertIsNone(self.buttons(app)["Köşeleri göster"].action)
+        self.assertIsNotNone(self.buttons(app)["Tamam"].action, "the sheet was shown with a good zero")
         self.printer.status["toolhead"]["homed_axes"] = ""
         app.refresh()
-        self.assertEqual(app.plot_step, "prep")
+        self.assertEqual((app.plot_step, app.plot_paper_mode), ("prep", ""))
 
-    def test_broken_saved_area_is_asked_again(self):
-        path = self.config_path()
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        for bad in ([[1, 2]], "x", [[0, 0], [1, 0], [1, 1], [0, 1]], [["a", 1]] * 4, None):
-            with open(path, "w", encoding="utf-8") as fh:
-                json.dump({"plot_area_mode": "points", "plot_area_points": bad}, fh)
-            self.assertEqual(self.make_app(measured=False, area=None).plot_area_mode, "", bad)
+    def test_second_page_opens_even_when_the_pen_cannot_go_there(self):
+        app = self.at_paper()
+        self.printer.fail_next_gcode = "klipper says no"
+        self.assertTrue(app.press("Bu köşe"))
+        self.assertEqual(app.plot_paper_page, 2)
+        self.assertTrue(app.press("Geri"))
+        self.assertEqual((app.plot_paper_page, self.pen()), (1, (250.0, 0.0)))
 
     @unittest.skipUnless(render_pil.ui_font_available(), "needs AlibabaSans-Regular.ttf")
-    def test_area_pages_fit_in_all_three_languages(self):
+    def test_paper_pages_fit_in_all_three_languages(self):
+        paper = (-8.0, 60.0, -1.5)
         for lang in i18n.language_codes():
-            app = self.at_area(lang=lang, rinkhals_home=os.path.join(self.tmp.name, "area_" + lang))
-            for i in range(4):
-                app._plot_corners = [(0.0, 60.0)] * i
-                _assert_layout_fits(self, app, "%s:area_%d" % (lang, i))
-            app._plot_corners = []
-            for mode in ("", "corner", "points"):
-                app.plot_area_mode = mode
-                app.plot_area_points = [(0.0, 60.0), (190.0, 60.0), (190.0, 250.0), (0.0, 250.0)]
-                app.plot_step = "pen"
-                _assert_layout_fits(self, app, "%s:pen_%s" % (lang, mode))
-                app.open("plot_settings")
-                _assert_layout_fits(self, app, "%s:settings_%s" % (lang, mode))
-                app.back()
+            app = self.at_paper(lang=lang, rinkhals_home=os.path.join(self.tmp.name, "area_" + lang))
+            for front in (False, True):
+                app.plot_front = front
+                name = "%s:%s" % (lang, "shelf" if front else "table")
+                app.plot_step = "area"
+                for mode in ("", "shown"):
+                    app.plot_paper_mode, app.plot_paper = mode, paper if mode else None
+                    for page in (1, 2):
+                        app.plot_paper_page = page
+                        _assert_layout_fits(self, app, "%s_page_%d" % (name, page))
+                        self.assert_labels_whole(app, name)
+                    app.plot_paper_page = 1
+                    app.plot_error = app.tr("Noktalar A4 kâğıda uymuyor. Kâğıdın SAĞ kenarını gösterin")
+                    _assert_layout_fits(self, app, "%s_wrong_points" % name)
+                    app.plot_error = ""
+                app.plot_paper_page = 3
+                for new in (None, ((-8.0, 60.0, -14.9), True)):
+                    app._plot_paper_new = new
+                    app.plot_paper_edge = True
+                    _assert_layout_fits(self, app, "%s_page_3" % name)
+                    self.assert_labels_whole(app, name)
+                app._plot_paper_new, app.plot_paper_edge = None, False
+                for mode in ("", "corner", "shown"):
+                    app.plot_paper_mode, app.plot_paper = mode, paper if mode == "shown" else None
+                    app.plot_step = "pen"
+                    _assert_layout_fits(self, app, "%s_pen_%s" % (name, mode))
+                    app.open("plot_settings")
+                    for app.plot_placement in ("page", "center"):
+                        _assert_layout_fits(self, app, "%s_settings_%s" % (name, mode))
+                        self.assert_labels_whole(app, name)
+                    app.back()
+            app.plot_front = False
+            app.plot_paper_mode, app.plot_paper = "", None
+
             app.plot_src_path, app.plot_dst_rel, app.plot_step = "logo.gcode", "plotter-hazir/a.gcode", "frame"
-            app.plot_result = {"min": [20, 30], "max": [120, 110], "width": 100.0, "height": 80.0, "seconds": 9500.0,
-                               "strokes": 1200, "pen_changes": 2, "scale": 0.52}
-            for zero in (1, 0):
-                self.printer.status["gcode_macro _OK_PLOT"]["zero_valid"] = zero
-                app.refresh()
-                app.plot_step = "frame"
-                _assert_layout_fits(self, app, "%s:frame_scaled_%d" % (lang, zero))
+            for turned, shift, scale in ((True, 146.5, 0.52), (True, 146.5, 1.0), (False, 0.0, 0.52), (False, 0.0, 1.0)):
+                app.plot_result = {"width": 277.0, "height": 190.0, "seconds": 9500.0,
+                                   "strokes": 1200, "pen_changes": 12, "turned": turned, "shift": shift, "scale": scale}
+                for zero in (1, 0):
+                    self.printer.status["gcode_macro _OK_PLOT"]["zero_valid"] = zero
+                    app.refresh()
+                    app.plot_step = "frame"
+                    _assert_layout_fits(self, app, "%s:frame_%d_%g_%d" % (lang, turned, shift, zero))
+                    self.assert_labels_whole(app, lang)
+            for text in ("Dosya A4 sayfasına göre değil, ortalandı", "Kâğıt sağ ön köşeye yaslı sayılacak",
+                         "Kâğıt rafın ön kenarına yaslı sayılacak", "Kalem bu yönde daha ileri gidemez",
+                         "Kâğıt yüksekliği değişti, sıfırı yeniden alın",
+                         "Makrolar eski, yazıcıyı yeniden başlatın"):
+                app.notify(app.tr(text))
+                self.assert_labels_whole(app, lang)
+            app.notify("", 0)
             self.printer.status["gcode_macro _OK_PLOT"].update(pen_fitted=0, active=0)
             self.printer.status["toolhead"]["homed_axes"] = ""
+
+    def assert_labels_whole(self, app, name):
+        for item in app.layout():
+            if isinstance(item.widget, Button) and not item.widget.sub:
+                self.assertEqual(button_label(item)[1], item.widget.text, name)
 
 
 if __name__ == "__main__":

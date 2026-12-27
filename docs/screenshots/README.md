@@ -284,6 +284,38 @@ All screens on one sheet: [dark](sheet.png) · [light](sheet-light.png) · [clas
 
 ![Pen position: put the pen back](70-pen-position-put-the-pen-back.png)
 
-### 71. Plotter: writable area
+### 71. Plotter: A4 paper, front right corner
 
-![Plotter: writable area](71-plotter-writable-area.png)
+![Plotter: A4 paper, front right corner](71-plotter-a4-paper-front-right-corner.png)
+
+### 72. Plotter: A4 paper, right edge at the rear
+
+![Plotter: A4 paper, right edge at the rear](72-plotter-a4-paper-right-edge-at-the-rear.png)
+
+### 73. Plotter: A4 paper found
+
+![Plotter: A4 paper found](73-plotter-a4-paper-found.png)
+
+### 74. Plotter: frame of a moved and scaled drawing
+
+![Plotter: frame of a moved and scaled drawing](74-plotter-frame-of-a-moved-and-scaled-drawing.png)
+
+### 75. Plotter with front shelf: corner or edge only
+
+![Plotter with front shelf: corner or edge only](75-plotter-with-front-shelf-corner-or-edge-only.png)
+
+### 76. Plotter with front shelf: paper and pen
+
+![Plotter with front shelf: paper and pen](76-plotter-with-front-shelf-paper-and-pen.png)
+
+### 77. Plotter with front shelf: paper already shown
+
+![Plotter with front shelf: paper already shown](77-plotter-with-front-shelf-paper-already-shown.png)
+
+### 78. Plotter with front shelf: leave
+
+![Plotter with front shelf: leave](78-plotter-with-front-shelf-leave.png)
+
+### 79. Plotter with front shelf: preparation
+
+![Plotter with front shelf: preparation](79-plotter-with-front-shelf-preparation.png)

@@ -311,7 +311,7 @@ class _TouchFakeLvgl:
 
 class TouchConfigTests(unittest.TestCase):
     def test_model_calibration_selection_and_override(self):
-        fb, ev, rot, dpi, cal = render_lvgl.parse_screen_config({})
+        fb, ev, rot, dpi, cal = render_lvgl.parse_screen_config({"KOBRA_INPUT_DEVICES_PATH": "/nonexistent"})  # not this computer's
         self.assertEqual((fb, ev, rot, dpi, cal), ("/dev/fb0", "/dev/input/event0", 90, 130, (25, 235, 460, 25)))
 
         _, _, _, dpi_ks1, cal_ks1 = render_lvgl.parse_screen_config({"KOBRA_MODEL_CODE": "KS1"})
