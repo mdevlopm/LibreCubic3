@@ -2,7 +2,7 @@
 
 import os
 
-from .app_plotter import PLOT_FILES_PER_PAGE, PLOT_JOG_STEPS, PLOT_NUDGE_STEPS, PLOT_PAPER_STEPS
+from .app_plotter import PLOT_FILES_PER_PAGE, PLOT_JOG_STEPS, PLOT_NUDGE_STEPS, PLOT_PAPER_STEPS, plot_elapsed
 from .screens_common import _format_size, duration, section, segmented, status_badge
 from .theme import FONT_SIZES
 from .widgets import Bar, Button, Card, Col, Icon, Label, Row, Spacer, ellipsize, text_width
@@ -500,9 +500,9 @@ def _frame_view(app):
 def plot_run_view(app):
     state = app.print_state
     progress = float(app.get("virtual_sdcard", "progress", 0.0) or 0.0)
-    elapsed = float(app.get("print_stats", "print_duration", 0.0) or 0.0)
+    elapsed = plot_elapsed(app.state.status.get("print_stats"))
     est = float((app.plot_result or {}).get("seconds") or 0.0)
-    if progress > 0.02 and elapsed > 10:
+    if not est and progress > 0.02 and elapsed > 10:  # elapsed also counts the pauses for a pen change
         remaining = max(0.0, elapsed / progress - elapsed)
     else:
         remaining = max(0.0, est * (1.0 - progress))
@@ -601,7 +601,7 @@ def _done_view(app):
         title, icon, col = "Çizim tamamlandı", "check", "ok"
     fname = _fit_name(os.path.basename(app.plot_src_path or app.get("print_stats", "filename", "") or ""), "small", 190)
     elapsed = (app.plot_last_duration if app.plot_last_state
-               else float(app.get("print_stats", "print_duration", 0.0) or 0.0))
+               else plot_elapsed(app.state.status.get("print_stats")))
     card_rows = [
         Row(24, [Icon(icon, "normal", col, weight=0.2),
                  Label(app.tr(title), size="med", color="danger_text" if st == "error" else "text", weight=2.0)]),

@@ -41,6 +41,12 @@ _PRINTER_PLOT_EXTS = (".gcode", ".g", ".gco", ".nc")
 _SAFE_STEM_RE = re.compile(r"[^A-Za-z0-9_-]+")
 
 
+def plot_elapsed(print_stats):
+    """Klipper counts print_duration from the first extrusion: with a pen it stays 0 for the whole drawing."""
+    ps = print_stats or {}
+    return float(ps.get("print_duration") or ps.get("total_duration") or 0.0)
+
+
 def is_plotter_output(path):
     norm = str(path or "").replace("\\", "/").lstrip("/").lower()
     return norm == PLOT_DIR or norm.startswith(PLOT_DIR + "/")
@@ -248,7 +254,7 @@ class _AppPlotterMixin:
         ps = new_status.get("print_stats") or {}
         cur_pstate = str(ps.get("state") or "standby")
         cur_msg = str(ps.get("message") or "")
-        duration = float(ps.get("print_duration") or 0.0)
+        duration = plot_elapsed(ps)
         if prev_pstate is None:
             prev_pstate = self._prev_print_state
         th = new_status.get("toolhead") or {}
@@ -1176,6 +1182,9 @@ class _AppPlotterMixin:
                 try:
                     os.makedirs(out_dir, exist_ok=True)
                     os.makedirs(self.cache_dir, exist_ok=True)
+                    for name in os.listdir(out_dir):  # left by a converter that was killed (timeout, restart)
+                        if name.startswith(".plot_tmp_"):
+                            self._remove_if_exists(os.path.join(out_dir, name))
                 except OSError:
                     finish(error=self.tr("Dosya çevrilemedi"))
                     return

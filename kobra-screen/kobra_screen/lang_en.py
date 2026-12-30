@@ -330,6 +330,7 @@ STRINGS = {
     "Otomatik Z-offset": "Auto Z-offset",
     "Klipper'ı yeniden başlat": "Restart Klipper",
     "Klipper yeniden başlatılsın mı?": "Restart Klipper?",
+    "Süren baskı iptal olur. Klipper yeniden başlatılsın mı?": "The running print will be lost. Restart Klipper?",
     "Yazıcıyı yeniden başlat": "Reboot printer",
     "Yazıcı yeniden başlatılsın mı?": "Reboot printer?",
     "Ekranı kalibre et": "Touch calibration",
@@ -800,6 +801,10 @@ STRINGS = {
     # Tur 3: horizontal buttons, summary/detail split, ACE connection state
     "Sıcaklık grafiği": "Temperature chart",
     "Klipper hazır değil": "Klipper not ready",
+    "Baskı sürüyor. Sıcaklık değişirse baskı bozulabilir. Devam edilsin mi?":
+        "A print is running. Changing the temperature can ruin it. Continue?",
+    "Nozulda ACE filamenti var. Yuva sayfasındaki \"Geri çek\" ile çıkar.":
+        "ACE filament is loaded. Use \"Unload\" on the slot page.",
     "bulunamadı": "not found",
     "Kurutuyor · %s°": "Drying · %s°",
     "Kalan: %.0fg": "Left: %.0fg",
@@ -894,6 +899,7 @@ STRINGS = {
     'Yazıcıya kopyalanır': 'Copied to printer',
     'Yazıcıya kopyalandı: %s': 'Copied to printer: %s',
     'Yazıcı meşgul': 'Printer busy',
+    'Klipper meşgul. Süren adım bitince duraklayacak.': 'Klipper is busy. It pauses when the current step is done.',
     'Yazıcıya kopyalandı, baskı başlatılamadı: %s': 'Copied to printer, print not started: %s',
     # Theme selection
     'Tema': 'Theme',

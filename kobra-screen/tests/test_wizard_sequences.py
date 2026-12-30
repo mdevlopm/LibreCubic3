@@ -15,7 +15,7 @@ class WizardSequenceTests(unittest.TestCase):
         self.assertLess(lines.index("_OK_PARK_PURGE"), lines.index("M140 S60"))  # homes if needed, heats over the chute
         self.assertLess(lines.index("M104 S170"), lines.index("_OK_RETRACT_IF_HOT LENGTH=10"))
         self.assertLess(lines.index("_OK_RETRACT_IF_HOT LENGTH=10"), lines.index("LEVIQ_WIPING"))
-        self.assertLess(lines.index("LEVIQ_WIPING"), lines.index("LEVIQ_AUTO_ZOFFSET FORCE=1"))
+        self.assertLess(lines.index("LEVIQ_WIPING"), lines.index("LEVIQ_AUTO_ZOFFSET FORCE=1 STRICT=1"))
         self.assertFalse(any(line.startswith("LEVIQ_AUTO_ZOFFSET_ON_OFF") for line in lines))
         self.assertEqual(lines[-2:], ["M104 S0", "M140 S0"])
         self.assertEqual(wizards.WIZARDS["zoffset"].cancel, "M104 S0\nM140 S0")

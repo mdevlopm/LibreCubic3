@@ -404,7 +404,7 @@ class _Emitter:
         "max_draw_f", "max_draw_f_str", "travel_speed", "travel_f_str",
         "plunge_f_str", "lift_str", "z_time", "cur_draw_f", "cur_draw_f_str",
         "emitted_down", "emitted_x", "emitted_y", "strokes", "pen_changes",
-        "draw_mm", "travel_mm", "seconds", "out_bbox", "lever_x", "slow_left", "slow_right",
+        "draw_mm", "travel_mm", "seconds", "out_bbox", "lever_x", "slow_left", "slow_right", "touch",
     )
 
     def __init__(
@@ -429,6 +429,7 @@ class _Emitter:
         self.z_time = lift / (plunge_f / 60.0)
         self.cur_draw_f, self.cur_draw_f_str = self.max_draw_f, self.max_draw_f_str
         self.emitted_down = False
+        self.touch = None  # the file lowered the pen here and has not moved it yet
         self.emitted_x = self.emitted_y = None
         self.strokes = self.pen_changes = 0
         self.draw_mm = self.travel_mm = 0.0
@@ -443,7 +444,17 @@ class _Emitter:
         else:
             self.cur_draw_f, self.cur_draw_f_str = self.max_draw_f, self.max_draw_f_str
 
-    def lift_pen(self):
+    def lift_pen(self, dot=False):
+        if self.touch is not None:
+            (x, y), self.touch = self.touch, None
+            if dot and not self.emitted_down:  # lowered and lifted in one place
+                if self.emitted_x is None or math.dist((x, y), (self.emitted_x, self.emitted_y)) > 1e-4:
+                    self.travel_to(x, y)
+                self.write(f"G1 Z0 F{self.plunge_f_str}\n")
+                self.emitted_down = True
+                self.strokes += 1
+                self.seconds += self.z_time
+                self.out_bbox.add_point(x, y)
         if self.emitted_down:
             self.write(f"G0 Z{self.lift_str}\n")
             self.emitted_down = False
@@ -502,6 +513,7 @@ class _Emitter:
         seg_len = math.hypot(ex - sx, ey - sy)
         if seg_len <= 1e-9:
             return
+        self.touch = None
         at_start = (
             self.emitted_x is not None
             and abs(sx - self.emitted_x) <= 1e-4
@@ -537,6 +549,8 @@ class _Emitter:
         self.lift_pen()
         self.write("_OK_PLOT_END\n")
         ob = self.out_bbox
+        if ob.min_x is None:
+            raise PlotError("empty")
         return {
             "min": [round(ob.min_x, 3), round(ob.min_y, 3)],
             "max": [round(ob.max_x, 3), round(ob.max_y, 3)],
@@ -556,6 +570,7 @@ def _run_pass(src, emitter=None, forced_z_thresh=None):
     plane = 17
     modal_motion = None
     cur_s = cur_x = cur_y = cur_z = g92_x = g92_y = g92_z = 0.0
+    touch = None  # scan: the boxes that get this place when the pen is lifted before it moves
     z_min = z_max = None
     saw_spindle = saw_spindle_on = saw_spindle_s = has_xy_motion = False
     bbox_z, bbox_laser_s, bbox_laser_nos = _BBox(), _BBox(), _BBox()
@@ -597,14 +612,31 @@ def _run_pass(src, emitter=None, forced_z_thresh=None):
                 if cur_s > 0.0:
                     bbox_both_s.add_rect(x0, y0, x1, y1)
 
-    def handle_linear(motion, nx, ny):
+    def handle_linear(motion, nx, ny, has_z=False):
+        nonlocal has_xy_motion, touch
+        moved = abs(nx - cur_x) > 1e-9 or abs(ny - cur_y) > 1e-9
         if emitter is None:
-            if abs(nx - cur_x) > 1e-9 or abs(ny - cur_y) > 1e-9:
+            if moved:
+                touch = None
                 record_bounds(motion, cur_x, cur_y, nx, ny)
+            elif has_z and (cur_z - g92_z) <= z_thresh:
+                if has_xy_motion:
+                    boxes = [bbox_z] + [bbox_both_nos] * (spindle_on and motion > 0)
+                    boxes += [bbox_both_s] * (len(boxes) > 1 and cur_s > 0.0)
+                    if len(boxes) > len(touch or ()):  # G0 Z0, then G1 Z-1: only the second one counts for a spindle
+                        touch = boxes
+            elif has_z and touch:  # lifted where it was lowered: a dot
+                for box in touch:
+                    box.add_point(nx, ny)
+                touch = None
             return
+        has_xy_motion = has_xy_motion or moved
         if not is_pen_down(motion):
-            emitter.lift_pen()
+            emitter.lift_pen(dot=has_z and not moved and (cur_z - g92_z) > emitter.z_thresh)
         else:
+            if has_z and not moved and has_xy_motion and emitter.pen_mode_z and not emitter.emitted_down:
+                a, b, tx, ty = emitter.xf
+                emitter.touch = (a * nx - b * ny + tx, b * nx + a * ny + ty)
             a, b, tx, ty = emitter.xf
             emitter.draw_segment(
                 a * cur_x - b * cur_y + tx, b * cur_x + a * cur_y + ty,
@@ -612,7 +644,8 @@ def _run_pass(src, emitter=None, forced_z_thresh=None):
             )
 
     try:
-        fh = open(src, "r", encoding="utf-8", newline=None)
+        # replace: a comment in a Windows code page must not refuse the file; outside of comments it still does
+        fh = open(src, "r", encoding="utf-8", errors="replace", newline=None)
     except OSError as exc:
         raise PlotError("bad_file") from exc
 
@@ -758,6 +791,7 @@ def _run_pass(src, emitter=None, forced_z_thresh=None):
                             arc_abs_ijk, g92_x, g92_y, unit_scale,
                         )
                         if arc is not None:
+                            has_xy_motion, touch = True, None
                             if emitter is None:
                                 record_bounds(motion, *_arc_bounds(*arc, cur_x, cur_y, nx, ny))
                             elif is_pen_down(motion):
@@ -765,7 +799,7 @@ def _run_pass(src, emitter=None, forced_z_thresh=None):
                             else:
                                 emitter.lift_pen()
                     else:
-                        handle_linear(motion, nx, ny)
+                        handle_linear(motion, nx, ny, has_z=z is not None)
                     cur_x, cur_y = nx, ny
 
                 if m5_after:

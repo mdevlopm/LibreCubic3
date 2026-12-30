@@ -965,7 +965,7 @@ class TestPlotConvert(ConvertCase):
         # empty
         self._assert_error("", "empty")
         self._assert_error("; comment only\n(another)\n%\n", "empty")
-        self._assert_error("G21\nG90\nG0 Z5\nG0 X10 Y10\nG1 Z-1\nG0 Z5\nG0 X50 Y50\n", "empty")
+        self._assert_error("G21\nG90\nG0 Z5\nG0 X10 Y10\nG1 Z-1\nG0 X50 Y50 Z5\n", "empty")  # Z and XY together: no dot
         self._assert_error("G21\nG90\nM4\nG0 X10 Y10\nG0 X50 Y50\nM5\n", "empty")
         self._assert_error("G21\nG90\nM4\nG0 X10 Y10\nG1 X50 Y50 S0\nM5\n", "empty")
         # relative_arc

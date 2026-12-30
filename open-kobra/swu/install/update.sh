@@ -13,6 +13,7 @@ USB_ROOT="$ROOT/mnt/udisk"
 RINKHALS_DIR="$ROOT/useremain/rinkhals"
 RINKHALS_HOME="$ROOT/useremain/home/rinkhals"
 USER_APPS_DIR="$RINKHALS_HOME/apps"
+APP_SWAP_DIR="$RINKHALS_HOME/.openkobra-swap"
 CONFIG_DIR="$RINKHALS_HOME/printer_data/config"
 BAK_BASE="$ROOT/useremain/bak"
 BASELINE_DIR="$BAK_BASE/open-kobra-baseline"
@@ -237,6 +238,9 @@ calc_required_kb() {
             esac
         fi
     done
+    for EST_W in "$UPDATE_PATH/python"/numpy-*.whl; do
+        [ -f "$EST_W" ] && [ ! -d "$VANILLA_KLIPPER_DIR/lib/python3.11/site-packages/numpy" ] && BAK_EST_KB=$((BAK_EST_KB + 23000))
+    done
     printf '%s\n' $((MIN_FREE_KB + PAY_KB * 2 + BAK_EST_KB))
 }
 
@@ -344,7 +348,8 @@ rollback() {
                 log_msg "GERİ ALMA BAŞARISIZ: /$REL — yedek dosyası eksik: $SRC"
                 continue
             fi
-            if ! rm -rf "$TARGET"; then
+            # A plain file is replaced by one rename below; removing it first would lose it in a power cut
+            if { [ -d "$SRC" ] || [ -d "$TARGET" ] || [ -L "$TARGET" ]; } && ! rm -rf "$TARGET"; then
                 ROLLBACK_FAILED=1
                 log_msg "GERİ ALMA BAŞARISIZ: /$REL — hedef temizlenemedi (elle kurtarın: $SRC)"
                 continue
@@ -465,6 +470,8 @@ rollback() {
 
     if [ "$ROLLBACK_FAILED" = "0" ]; then
         restart_stopped_apps 0
+    else
+        ensure_stock_ui_after_stop
     fi
 
     ROLLBACK_ACTIVE=0
@@ -789,11 +796,15 @@ log_msg "Boş alan kontrolü geçti (gereken: ${REQ_KB} KB)"
 # Clean leftover temp artifacts and recover any interrupted atomic app swap before snapshotting
 for APP_REC in kobra-screen ace-standalone 05-open-kobra-guard; do
     APP_P="$USER_APPS_DIR/$APP_REC"
+    if [ ! -e "$APP_P" ] && [ -d "$APP_SWAP_DIR/${APP_REC}.old" ]; then
+        mv "$APP_SWAP_DIR/${APP_REC}.old" "$APP_P" 2>/dev/null || true
+    fi
     if [ ! -e "$APP_P" ] && [ -d "${APP_P}.openkobra.old" ]; then
         mv "${APP_P}.openkobra.old" "$APP_P" 2>/dev/null || true
     fi
     rm -rf "${APP_P}.openkobra.new" "${APP_P}.openkobra.old" 2>/dev/null || true
 done
+rm -rf "$APP_SWAP_DIR" 2>/dev/null || true
 rm -f "$CONFIG_DIR"/*.openkobra.tmp "$CONFIG_DIR"/*.openkobra.guard.tmp 2>/dev/null || true
 if [ ! -e "$ACE_EXT_DEST" ] && [ -d "${ACE_EXT_DEST}.openkobra.old" ]; then
     mv "${ACE_EXT_DEST}.openkobra.old" "$ACE_EXT_DEST" 2>/dev/null || true
@@ -865,6 +876,10 @@ backup_or_mark_new "$VERSION_MARKER"
 # vanilla driver instead of restoring it.
 ACE_TARGETS_TMP="${TMPDIR:-/tmp}/openkobra_ace_targets_$$.txt"
 ACE_AUG_CHANGED=0
+ACE_IS_VANILLA=0
+if [ -f "$ACE_EXT_DEST/commands.py" ] && ! file_has_literal "$ACE_EXT_DEST/commands.py" "ACE_TANGLE_PROTECTION"; then
+    ACE_IS_VANILLA=1
+fi
 
 write_ace_targets_list() {
     {
@@ -880,6 +895,13 @@ augment_baseline_for_ace() {
     while IFS= read -r AUG_ABS; do
         [ -n "$AUG_ABS" ] || continue
         AUG_REL=$(rel_path "$AUG_ABS")
+        # A vanilla-klipper update put its own (newer) driver there: that is the original now, not the old copy.
+        if [ "$ACE_IS_VANILLA" = "1" ] && [ -e "$AUG_ABS" ] && [ -e "$BASELINE_DIR/files/$AUG_REL" ]; then
+            rm -f "$BASELINE_DIR/ace-orig.md5"
+            rm -rf "$BASELINE_DIR/files/$AUG_REL.new"
+            cp -PRp "$AUG_ABS" "$BASELINE_DIR/files/$AUG_REL.new" && sync || return 1
+            rm -rf "$BASELINE_DIR/files/$AUG_REL" && mv "$BASELINE_DIR/files/$AUG_REL.new" "$BASELINE_DIR/files/$AUG_REL" || return 1
+        fi
         if file_has_exact_line "$BASELINE_DIR/modified.list" "$AUG_REL" || file_has_exact_line "$BASELINE_DIR/created.list" "$AUG_REL"; then
             continue
         fi
@@ -1032,8 +1054,9 @@ install_app_dir() {
     fi
     : > "$INSTALL_FLAG"
 
-    STAGE_APP_DIR="${DEST_DIR}.openkobra.new"
-    OLD_APP_DIR="${DEST_DIR}.openkobra.old"
+    # Outside apps/: Rinkhals starts every folder with app.sh and .enabled in there, leftovers of a power cut too
+    STAGE_APP_DIR="$APP_SWAP_DIR/${APP_NAME}.new"
+    OLD_APP_DIR="$APP_SWAP_DIR/${APP_NAME}.old"
     rm -rf "$STAGE_APP_DIR" "$OLD_APP_DIR" || return 1
     mkdir -p "$STAGE_APP_DIR" || return 1
     cp -PRp "$SRC_DIR"/. "$STAGE_APP_DIR"/ || { rm -rf "$STAGE_APP_DIR" 2>/dev/null || true; return 1; }
@@ -1074,7 +1097,7 @@ install_app_dir() {
         return 1
     fi
     sync
-    rm -rf "$OLD_APP_DIR" 2>/dev/null || true
+    rm -rf "$APP_SWAP_DIR" 2>/dev/null || true
 
     rm -f "$INSTALL_FLAG" "$USER_APPS_DIR/${APP_NAME}.openkobra.was_enabled" "$USER_APPS_DIR/${APP_NAME}.openkobra.was_disabled"
     sync
@@ -1240,6 +1263,10 @@ if [ "$ACE_DRIVER_PRESENT" = "1" ]; then
         rm -f "$ACE_VER_TMP" 2>/dev/null || true
         fail_install "ace-driver.version yazılamadı."
     }
+    # Copy for the boot guard: a vanilla-klipper update overwrites the driver
+    rm -rf "$OPEN_KOBRA_STATE_DIR/ace-driver" "$OPEN_KOBRA_STATE_DIR/ace-driver.new"
+    cp -PRp "$ACE_DRIVER_SRC_DIR/klippy/extras" "$OPEN_KOBRA_STATE_DIR/ace-driver.new" && sync \
+        && mv "$OPEN_KOBRA_STATE_DIR/ace-driver.new" "$OPEN_KOBRA_STATE_DIR/ace-driver" && sync || fail_install "Kalıcı ACE sürücü kopyası yazılamadı."
     log_msg "ACE sürücüsü kuruldu (sürüm: $ACE_DRIVER_VERSION). NOT: Klipper'ın yeni ACE sürücüsünü yüklemesi için yazıcıyı yeniden başlatın (veya Rinkhals Manage apps'ten vanilla-klipper'ı durdurup başlatın); paket Klipper'ı kendisi yeniden başlatmaz."
 fi
 
@@ -1255,9 +1282,12 @@ if [ -n "$NP_WHEEL" ]; then
         log_msg "UYARI: numpy hedef dizini yok ($NP_SITE), numpy atlanıyor."
     elif [ -d "$NP_SITE/numpy-1.24.4.dist-info" ] && [ -f "$NP_SITE/numpy/__init__.py" ]; then
         log_msg "numpy zaten kurulu, atlanıyor."
+    elif [ -f "$NP_SITE/numpy/__init__.py" ] && [ ! -f "$NP_SITE/numpy/.open-kobra-installed" ]; then
+        log_msg "Kullanıcının kendi numpy'si var, dokunulmadı."
     else
         # Unpack next to site-packages (/tmp is a small RAM tmpfs; numpy unpacks to ~25 MB) so mv is a rename
-        NP_TMP="$VANILLA_KLIPPER_DIR/.openkobra_numpy_$$"
+        NP_TMP="$VANILLA_KLIPPER_DIR/.openkobra_numpy"
+        rm -rf "$NP_TMP" "$NP_TMP"_* 2>/dev/null || true
         mkdir -p "$NP_TMP"
         if python3 -m zipfile -e "$NP_WHEEL" "$NP_TMP" 2>/dev/null; then
             if [ -f "$NP_TMP/numpy/__init__.py" ] && [ -f "$NP_TMP/numpy-1.24.4.dist-info/METADATA" ]; then
@@ -1880,9 +1910,9 @@ for BAK_CAND in "$BAK_BASE"/open-kobra-[0-9]*; do
     printf '%s\n' "$BAK_CAND"
 done | sort -r > "$PRUNE_LIST" || true
 while IFS= read -r BAK_PATH; do
-    [ -n "$BAK_PATH" ] && [ -d "$BAK_PATH" ] || continue
+    [ -n "$BAK_PATH" ] && [ -d "$BAK_PATH" ] && [ "$BAK_PATH" != "$RUN_BAK_DIR" ] || continue
     OLD_COUNT=$((OLD_COUNT + 1))
-    if [ "$OLD_COUNT" -gt 2 ]; then
+    if [ "$OLD_COUNT" -gt 1 ]; then
         rm -rf "$BAK_PATH" 2>/dev/null || log_msg "UYARI: Eski yedek silinemedi: $BAK_PATH"
     fi
 done < "$PRUNE_LIST"

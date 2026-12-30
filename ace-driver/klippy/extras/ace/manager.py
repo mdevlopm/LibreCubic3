@@ -89,6 +89,8 @@ class AceManager:
         self._feed_speed_override = None
         self._retract_speed_override = None
         self._pre_toolchange_done = False
+        self._failed_change_state = None  # purge_state of a failed change, for set_pause_position()
+        self._awaited_tool = -1           # tool the paused print waits for after a failed change
         self._pre_toolchange_fan_pwm = None
         self._toolchange_load_started = None
         self._toolchange_unknown_unverified = False
@@ -232,6 +234,7 @@ class AceManager:
             "ace_connection_supervision", True
         )
         self._connection_issue_shown = False  # Track if dialog is currently shown
+        self._connection_issue_in_print = False  # ... and whether it has paused the print
         self._last_connection_status = {}     # Track per-instance connection state
         self._shared_bus_last_connected_time = {}
         self._shared_bus_retry_timers = {}
@@ -613,7 +616,8 @@ class AceManager:
         for instance in self.instances:
             varname = f"ace_inventory_{instance.instance_num}"
             saved_inv = self.state.get(varname, None)
-            if saved_inv:
+            if (isinstance(saved_inv, list) and len(saved_inv) == SLOTS_PER_ACE
+                    and all(isinstance(slot, dict) for slot in saved_inv)):
                 # Clean up legacy rgba field from saved inventory
                 for slot in saved_inv:
                     slot.pop("rgba", None)
@@ -746,7 +750,8 @@ class AceManager:
         last_seen = 0.0
         for instance in self.instances:
             serial_mgr = getattr(instance, "serial_mgr", None)
-            last_seen = max(last_seen, float(getattr(serial_mgr, "_last_connected_time", 0.0) or 0.0))
+            last_seen = max(last_seen, float(getattr(serial_mgr, "_last_connected_time", 0.0) or 0.0),
+                            float(getattr(serial_mgr, "_last_seen_time", 0.0) or 0.0))
         now = self.reactor.monotonic()
         if last_seen <= 0.0:
             ready = getattr(self, "_ready_time", None)
@@ -950,6 +955,10 @@ class AceManager:
     def restore_pre_toolchange_state(self):
         """Restore Z-hop and fan state after a failed toolchange before PAUSE (ERR-09 / C-21)."""
         return self._toolchange_orchestrator.restore_pre_toolchange_state()
+
+    def set_pause_position(self):
+        """After the PAUSE of a failed toolchange: RESUME returns to the print, not to the chute."""
+        return self._toolchange_orchestrator.set_pause_position()
 
     DEFAULT_FILE_TOOL_COUNT = 16  # Register T0..T15 for file tools (tool map targets)
 

@@ -242,6 +242,23 @@ class FakeReactor:
             self._run_callback(cb)
 
 
+class FakeMutex:
+    """ReactorMutex: not re-entrant."""
+
+    def __init__(self):
+        self.locked = False
+
+    def test(self):
+        return self.locked
+
+    def __enter__(self):
+        assert not self.locked, "G-code lock taken twice: deadlock"
+        self.locked = True
+
+    def __exit__(self, *exc):
+        self.locked = False
+
+
 class FakeGcode:
     """Records every response channel separately."""
 
@@ -254,6 +271,10 @@ class FakeGcode:
         self.commands = {}
         self.fail_scripts = set()
         self.save_model = None  # optional KlipperSaveVariables
+        self.mutex = FakeMutex()
+
+    def get_mutex(self):
+        return self.mutex
 
     def respond_info(self, msg, log=True):
         self.info.append(msg)
@@ -273,6 +294,8 @@ class FakeGcode:
         self._run("run_script_from_command", script)
 
     def run_script(self, script):
+        # Klipper's mutex is not re-entrant: run_script() below a held lock never returns
+        assert not self.mutex.locked, f"run_script({script!r}) while the G-code lock is held: deadlock"
         self._run("run_script", script)
 
     def register_command(self, name, handler, desc=None):
@@ -446,9 +469,14 @@ class KlipperSaveVariables:
 class FakePauseResume:
     def __init__(self):
         self.calls = []
+        self.is_paused = False
 
     def send_pause_command(self):
         self.calls.append("send_pause_command")
+        self.is_paused = True     # stands for the PAUSE script that always follows
+
+    def get_status(self, eventtime):
+        return {"is_paused": self.is_paused}
 
 
 class FakePrinter:

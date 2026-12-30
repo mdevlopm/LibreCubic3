@@ -426,7 +426,7 @@ class _AppSettingsMixin:
         with self._lock:
             self.event_log.append(entry)
             if len(self.event_log) > tracker.MAX_EVENT_LOG:
-                self.event_log = self.event_log[-tracker.MAX_EVENT_LOG:]
+                self.event_log = tracker.trim_event_log(self.event_log)
             if entry["source"] in ("gcode", "ace") and entry["ts"] > self._gcode_watermark:
                 self._gcode_watermark = entry["ts"]
             self.dirty = True
@@ -435,11 +435,18 @@ class _AppSettingsMixin:
         return entry
 
     def _persist_event_log(self):
-        """Write the newest event log; the snapshot is taken under the io lock so an older one never overwrites it."""
+        """Write the newest event log.  Callers may hold the main lock, so it is never taken inside the io lock
+        (two threads doing it in different order would block each other for good); the number keeps an older
+        snapshot from overwriting a newer one."""
+        with self._lock:
+            self._events_seq += 1
+            seq = self._events_seq
+            snapshot = list(self.event_log)
+            watermark = self._gcode_watermark
         with self._events_io_lock:
-            with self._lock:
-                snapshot = list(self.event_log)
-                watermark = self._gcode_watermark
+            if seq < self._events_saved_seq:
+                return
+            self._events_saved_seq = seq
             tracker.save_event_log(self.events_path, snapshot, watermark=watermark)
 
     def clear_events(self):

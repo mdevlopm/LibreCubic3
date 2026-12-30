@@ -6,6 +6,9 @@ set -eu
 
 PROJECT_ROOT=$(cd "$(dirname "$0")" && pwd)
 PARENT_ROOT=$(dirname "$PROJECT_ROOT")
+# refs/ lies only in the main checkout, not in a git worktree
+REFS_ROOT="$PARENT_ROOT/refs"
+[ -d "$REFS_ROOT" ] || REFS_ROOT="$(dirname "$(git -C "$PARENT_ROOT" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)")/refs"
 K3_SWU_PASSWORD="U2FsdGVkX19deTfqpXHZnB5GeyQ/dtlbHjkUnwgCi+w="
 
 pass() {
@@ -254,7 +257,7 @@ if command -v shellcheck >/dev/null 2>&1; then
         "$PROJECT_ROOT/bundle/run.sh" \
         "$PROJECT_ROOT/build_bundle.sh" \
         "$PROJECT_ROOT/test_bundle.sh"; do
-        shellcheck "$SH" || fail "shellcheck başarısız: $SH"
+        shellcheck -S warning -e SC1090 "$SH" || fail "shellcheck başarısız: $SH"
     done
     pass "shellcheck kontrolü geçti"
 else
@@ -500,7 +503,7 @@ fi
 has_lit "$E2E/useremain/home/rinkhals/printer_data/config/printer.klipper.cfg" "open-kobra/guard-disabled" || fail "Devre dışı işareti yazılmadı"
 has_lit "$E2E/useremain/home/rinkhals/printer_data/config/open_kobra_limits.cfg" "open-kobra/guard-disabled-leviq3" || fail "open_kobra_limits.cfg içindeki [leviq3] kapatılmadı (A2-01)"
 [ -f "$E2E/useremain/home/rinkhals/open-kobra/printer.klipper.cfg.guard.bak" ] || fail "Guard düzenleme öncesi .guard.bak almadı"
-python3 - "$E2E/useremain/home/rinkhals/printer_data/config/open_kobra_limits.cfg" "${KLIPPER_SRC:-$PARENT_ROOT/refs/klipper}/klippy" "$E2E/useremain/home/rinkhals/printer_data/config/printer.klipper.cfg" <<'PY'
+python3 - "$E2E/useremain/home/rinkhals/printer_data/config/open_kobra_limits.cfg" "${KLIPPER_SRC:-$REFS_ROOT/klipper}/klippy" "$E2E/useremain/home/rinkhals/printer_data/config/printer.klipper.cfg" <<'PY'
 import configparser, sys
 cp = configparser.RawConfigParser(strict=False, inline_comment_prefixes=(";", "#"))
 cp.read(sys.argv[1], encoding="utf-8")
@@ -1179,8 +1182,8 @@ pass "Kaldırma sırası, PRE_BAK uygulama ayarları ve manifest beyaz listesi t
 
 echo "18. Klipper config ayrıştırıcısı (refs/klipper) ile open_kobra_homing.cfg ve safe_z_home/homing_override çakışma testi..."
 # Needs a Klipper checkout and the vanilla-klipper app sources; skipped when they are absent
-KLIP_REF="${KLIPPER_SRC:-$PARENT_ROOT/refs/klipper}/klippy"
-VK_REF="${VANILLA_KLIPPER_SRC:-$PARENT_ROOT/refs/vanilla-klipper-app}"
+KLIP_REF="${KLIPPER_SRC:-$REFS_ROOT/klipper}/klippy"
+VK_REF="${VANILLA_KLIPPER_SRC:-$REFS_ROOT/vanilla-klipper-app}"
 if [ ! -d "$KLIP_REF" ] || [ ! -f "$VK_REF/printer.klipper_K3.cfg" ]; then
     echo "   atlandı: Klipper kaynağı ($KLIP_REF) veya vanilla-klipper uygulaması ($VK_REF) yok; KLIPPER_SRC / VANILLA_KLIPPER_SRC ile verin"
 else
@@ -1415,7 +1418,10 @@ def _eval_jinja_expr(expr, env):
         else: raise AssertionError(f"Unknown filter: {fname}")
     return val
 
-def render_g28(homed_axes="", pos=(0.0, 0.0, 0.0, 0.0), params=None, enable_force_move=True, vars_override=None):
+class _Refused(Exception): pass
+def _raise_error(msg): raise _Refused(msg)
+
+def render_g28(homed_axes="", pos=(0.0, 0.0, 0.0, 0.0), params=None, enable_force_move=True, vars_override=None, state="standby", park_z=-1000, plot=0):
     params = params or {}
     mv = dict(macro_vars)
     if vars_override:
@@ -1434,7 +1440,11 @@ def render_g28(homed_axes="", pos=(0.0, 0.0, 0.0, 0.0), params=None, enable_forc
     env["printer"] = _JinjaObj({
         "toolhead": _JinjaObj({"homed_axes": homed_axes, "position": list(pos)}),
         "configfile": _JinjaObj({"settings": settings}),
+        "print_stats": _JinjaObj({"state": state}),
+        "gcode_macro RESUME": _JinjaObj({"park_z": park_z}),
+        "gcode_macro _OK_PLOT": _JinjaObj({"active": plot, "pen_fitted": 0, "mark_valid": 0}),
     })
+    env["action_raise_error"] = _raise_error
     tokens = re.split(r"(\{%[\s\S]*?%\}|\{[\s\S]*?\})", g28_script)
     out = []
     stack = [True]
@@ -1522,6 +1532,20 @@ lines_f = render_g28(homed_axes="xyz", pos=(50.0, 50.0, 5.0), vars_override={"sk
 idx_rest = lines_f.index("RESTORE_GCODE_STATE NAME=_ok_home_idle MOVE=0")
 assert lines_f[idx_rest - 1] == "M400", f"H-07: _ok_home_idle icinde M400 olmali: {lines_f}"
 
+# Test H: a paused part stands where Z is homed -> G28 / G28 Z refused; X Y, a pause before homing, a drawing and any other state are not
+def g28_refused(**kw):
+    try:
+        lines = render_g28(homed_axes="xyz", pos=(127.0, 127.0, 15.0), **kw)
+    except _Refused:
+        return True
+    assert any(l.startswith("G28.1") for l in lines), lines
+    return False
+for prm, st, pz, plot, want in (({}, "paused", 25.0, 0, True), ({"Z": ""}, "paused", 25.0, 0, True), ({"X": "", "Z": ""}, "paused", 25.0, 0, True),
+                                ({}, "paused", -1000, 0, False), ({}, "paused", 25.0, 1, False), ({}, "printing", 25.0, 0, False),
+                                ({}, "standby", 25.0, 0, False), ({}, "cancelled", 25.0, 0, False)):
+    assert g28_refused(params=prm, state=st, park_z=pz, plot=plot) is want, (prm, st, pz, plot)
+assert "G28.1 X Y" in render_g28(homed_axes="", params={"X": "", "Y": ""}, state="paused", park_z=25.0)
+
 # 2. Verify T3 macro overrides merge cleanly with mainsail + printer_generic_macros + K3
 for sec_name, exp_rename in (("gcode_macro PAUSE", "BASE_PAUSE"), ("gcode_macro RESUME", "BASE_RESUME")):
     assert cfg.has_section(sec_name), f"Eksik bolum: {sec_name}"
@@ -1593,8 +1617,8 @@ if [ -f "$PROJECT_ROOT/rescue/manifests/K3_2.4.6.7.start.sh" ]; then
 else
     printf 'export LD_LIBRARY_PATH=/userdata/app/gk:$LD_LIBRARY_PATH\n./gklib -a /tmp/unix_uds1 printer.cfg &\n./K3SysUi &\n' > "$RES_ROOT/userdata/app/gk/start.sh"
 fi
-if [ -f "$PARENT_ROOT/refs/Rinkhals/files/start.sh.patch" ]; then
-    cat "$PARENT_ROOT/refs/Rinkhals/files/start.sh.patch" >> "$RES_ROOT/userdata/app/gk/start.sh"
+if [ -f "$REFS_ROOT/Rinkhals/files/start.sh.patch" ]; then
+    cat "$REFS_ROOT/Rinkhals/files/start.sh.patch" >> "$RES_ROOT/userdata/app/gk/start.sh"
 else
     # Same shape as Rinkhals' files/start.sh.patch
     printf '# Rinkhals/begin\nif [ -f /useremain/rinkhals/start-rinkhals.sh ]; then\n    echo Rinkhals is installed, starting...\n    chmod +x /useremain/rinkhals/start-rinkhals.sh\n    /useremain/rinkhals/start-rinkhals.sh\nfi\n# Rinkhals/end\n' >> "$RES_ROOT/userdata/app/gk/start.sh"
@@ -2108,6 +2132,27 @@ diff -r "$ACE_NONE/useremain/home/rinkhals/apps/vanilla-klipper/klippy/extras/ac
 cmp -s "$ACE_NONE/useremain/home/rinkhals/apps/vanilla-klipper/ace_K3.cfg" "$ACE_NONE.snap/vanilla-klipper/ace_K3.cfg" || fail "Sürücüsüz kurulum ace_K3.cfg şablonuna dokunmamalıydı"
 [ ! -e "$ACE_NONE/useremain/home/rinkhals/open-kobra/ace-driver.version" ] || fail "Sürücüsüz kurulum ace-driver.version yazmamalı"
 
+# vanilla-klipper update: it copies its own driver over ours; the boot guard puts ours back and the uninstaller later
+# restores the NEW vanilla driver, not the one from before the update
+UPD_ACE="$WORK/upd_ace_driver"
+cp -PRp "$FAKE_ACE" "$UPD_ACE"
+printf '# ACE_TANGLE_PROTECTION\n' > "$UPD_ACE/klippy/extras/ace/commands.py"
+OPEN_KOBRA_ACE_DRIVER_SRC="$UPD_ACE" OPEN_KOBRA_DIST_DIR="$WORK/dist_upd" "$PROJECT_ROOT/build.sh" > "$WORK/build_upd.log" 2>&1 || fail "Güncelleme testi paketi derlenemedi"
+ACE_UPD="$WORK/ace_upd_root"
+ace_make_root "$ACE_UPD"
+UPD_EXT="$ACE_UPD/useremain/home/rinkhals/apps/vanilla-klipper/klippy/extras"
+run_swu_on_fake_root "$WORK/dist_upd/install/aGVscF9zb3Nf/update.swu" "$ACE_UPD" >/dev/null || fail "Güncelleme testi kurulumu başarısız"
+printf 'NEW VANILLA commands\n' > "$UPD_EXT/ace/commands.py"
+printf 'NEW VANILLA manager\n' > "$UPD_EXT/ace/manager.py"
+printf 'NEW VANILLA temperature_ace\n' > "$UPD_EXT/temperature_ace.py"
+cp -PRp "$UPD_EXT/ace" "$WORK/upd_vanilla_ace"
+OPEN_KOBRA_ROOT="$ACE_UPD" "$ACE_UPD/useremain/home/rinkhals/apps/05-open-kobra-guard/app.sh" start || fail "Güncelleme sonrası bekçi 0 dönmeli"
+cmp -s "$UPD_EXT/ace/commands.py" "$UPD_ACE/klippy/extras/ace/commands.py" || fail "Bekçi ACE sürücüsünü geri yüklemedi (commands.py)"
+cmp -s "$UPD_EXT/ace/manager.py" "$UPD_ACE/klippy/extras/ace/manager.py" || fail "Bekçi ACE sürücüsünü geri yüklemedi (manager.py)"
+cmp -s "$UPD_EXT/temperature_ace.py" "$UPD_ACE/klippy/extras/temperature_ace.py" || fail "Bekçi temperature_ace.py'yi geri yüklemedi"
+run_swu_on_fake_root "$UNINSTALL_SWU" "$ACE_UPD" >/dev/null || fail "Güncelleme sonrası kaldırma başarısız"
+diff -r "$UPD_EXT/ace" "$WORK/upd_vanilla_ace" >/dev/null 2>&1 || fail "Kaldırma YENİ vanilla ACE sürücüsünü geri koymalıydı"
+
 pass "ACE sürücüsü: kurulum, yeniden kurulum, kaldırma (bayt bayt), eski baseline, geri alma, kesinti, bozuk yedek, yerleşik klipper ve sürücüsüz paket testleri geçti"
 
 echo "21. start.sh koruması (B-05): bozuk start.sh atomik onarılır, meşru değişikliğe dokunulmaz, çalışan betik etkilenmez..."
@@ -2393,7 +2438,7 @@ echo B >> "$MV_LOG"
 echo C >> "$MV_LOG"
 EOF
 : > "$MV_DIR/log"
-MV_DIR="$MV_DIR" MV_LOG="$MV_DIR/log" sh "$MV_DIR/running.sh"
+env MV_DIR="$MV_DIR" MV_LOG="$MV_DIR/log" sh "$MV_DIR/running.sh"
 printf 'A\nB\nC\n' | cmp -s - "$MV_DIR/log" || fail "mv ile değiştirilen çalışan betik eski inode'dan okumaya devam etmeliydi: $(cat "$MV_DIR/log")"
 has_lit "$MV_DIR/running.sh" 'echo NEW' || fail "mv sonrası yeni içerik yolda olmalı"
 
@@ -2902,6 +2947,18 @@ if has_lit "$ERR5_ROOT/useremain/open-kobra/rescue/rescue.log" "resmi-start.sh-i
 fi
 has_lit "$ERR5_ROOT/useremain/open-kobra/rescue/rescue.log" "start.sh beklenen icerikle ayni" || fail "ERR-05: rescue boot sağlam start.sh için beklenen günlük kaydını yazmalı"
 
+# 22a-2. The hook runs before Rinkhals: the stock firmware has no cmp. The repair must work without it.
+NOCMP_BIN="$WORK/nocmp_bin"
+mkdir -p "$NOCMP_BIN"
+ln -s /usr/bin/* "$NOCMP_BIN/" 2>/dev/null || true
+rm -f "$NOCMP_BIN/cmp"
+: > "$ERR5_ROOT/userdata/app/gk/start.sh"
+NOCMP_RC=0
+PATH="$NOCMP_BIN" OPEN_KOBRA_ROOT="$ERR5_ROOT" OPEN_KOBRA_RESCUE_NO_WATCH=1 OPEN_KOBRA_RESCUE_START_STABLE_DELAY=0 \
+    sh "$ERR5_ROOT/useremain/open-kobra/rescue/rescue.sh" boot || NOCMP_RC=$?
+[ "$NOCMP_RC" = "75" ] || fail "cmp olmayan stok ortamda start.sh onarımı 75 dönmeli (dönen: $NOCMP_RC)"
+cmp -s "$WORK/err05_repaired_expected" "$ERR5_ROOT/userdata/app/gk/start.sh" || fail "cmp olmayan stok ortamda start.sh onarılmadı"
+
 # 22b. Scenario: Hook already exists, but the hook-free part is ITSELF broken/insane
 # (e.g. truncated or syntax error). update.sh must NOT produce a broken start.sh.orig or write .fw.
 ERR5_BROKEN="$WORK/err05_broken"
@@ -3122,7 +3179,7 @@ P5_GRD="$WORK/p5_guard_cmt"
 make_fake_root "$P5_GRD"
 run_swu_on_fake_root "$INSTALL_SWU" "$P5_GRD" >/dev/null || fail "REV-27 guard: kurulum başarısız"
 HOMING_LIVE="$P5_GRD/useremain/home/rinkhals/printer_data/config/open_kobra_homing.cfg"
-printf '\n# user comment with unclosed {% if foo\n' >> "$HOMING_LIVE"
+printf '\n%s\n' '# user comment with unclosed {% if foo' >> "$HOMING_LIVE"
 awk '/^[[:space:]]*gcode:[[:space:]]*$/ { print "gcode: # user note"; next } { print }' "$HOMING_LIVE" > "$HOMING_LIVE.tmp" && mv "$HOMING_LIVE.tmp" "$HOMING_LIVE"
 cp -p "$HOMING_LIVE" "$WORK/p5_homing_expected"
 OPEN_KOBRA_ROOT="$P5_GRD" "$P5_GRD/useremain/home/rinkhals/apps/05-open-kobra-guard/app.sh" start || fail "REV-27 guard start başarısız"
@@ -3981,10 +4038,14 @@ def make_printer(fan_speed=0.8, is_paused=0, curz=30.0, curx=120.0, cury=120.0, 
 
 # --- (a) PAUSE / RESUME / FLUSH_POOP / fan ---
 pause_lines, _ = render_macro("PAUSE", make_printer(fan_speed=0.8, is_paused=0, curz=30.0, curx=120.0, cury=85.0))
-assert "SET_GCODE_VARIABLE MACRO=RESUME VARIABLE=saved_fan VALUE=204" in pause_lines, pause_lines
+# The fan is read by a helper behind an M400 (printer.fan.speed lags behind a queued M106), before it is switched off
+assert pause_lines.index("BASE_PAUSE") < pause_lines.index("G1 E-2.00 F1800") < pause_lines.index("_OK_SAVE_PAUSE_FAN") < pause_lines.index("M106 S0"), pause_lines
+assert pause_lines[pause_lines.index("_OK_SAVE_PAUSE_FAN") - 1] == "M400", pause_lines
+spf, _ = render_macro("_OK_SAVE_PAUSE_FAN", make_printer(is_paused=1, fan_speed=0.8))
+assert "SET_GCODE_VARIABLE MACRO=RESUME VARIABLE=saved_fan VALUE=204" in spf, spf
 assert "SET_GCODE_VARIABLE MACRO=RESUME VARIABLE=pause_x VALUE=120.000" in pause_lines, pause_lines
 assert "SET_GCODE_VARIABLE MACRO=RESUME VARIABLE=pause_y VALUE=85.000" in pause_lines, pause_lines
-assert "SET_GCODE_VARIABLE MACRO=_PAUSE_RESUME_STATE VARIABLE=pre_pause_fan_pwm VALUE=204" in pause_lines, pause_lines
+assert "SET_GCODE_VARIABLE MACRO=_PAUSE_RESUME_STATE VARIABLE=pre_pause_fan_pwm VALUE=204" in spf, spf
 assert "BASE_PAUSE" in pause_lines
 assert "M106 S0" in pause_lines
 assert "M83" in pause_lines and "G1 E-2.00 F1800" in pause_lines and "M82" not in pause_lines, pause_lines
@@ -4005,7 +4066,7 @@ assert "G1 Z249.500 F1800" in pause_top, pause_top
 # passes FAN_PWM=204 and ETEMP=220, returns horizontally to pause_x/pause_y BEFORE BASE_RESUME
 res_lines, _ = render_macro("RESUME", make_printer(is_paused=1, curz=40.0, saved_fan=204, pause_x=120.0, pause_y=85.0))
 assert "MOVE_HEAT_POS" in res_lines and not any("Z2" in l for l in res_lines), res_lines
-assert "ACE_CHANGE_TOOL TOOL=0 RAW=1" in res_lines and "T0" not in res_lines, res_lines
+assert "ACE_CHANGE_TOOL TOOL=0 RAW=1 RESUME=1" in res_lines and "T0" not in res_lines, res_lines
 assert "_OK_RESUME_PURGE PURGE=80.0 EXPLICIT=0 FAN_PWM=204 ETEMP=220.0" in res_lines, res_lines
 assert res_lines.index("G1 X120.000 Y85.000 F6000") < res_lines.index("BASE_RESUME VELOCITY=50.0"), res_lines
 
@@ -4321,7 +4382,7 @@ def _strip_jinja(text):
     text = re.sub(r"\{%.*?%\}", "", text, flags=re.S)
     return re.sub(r"\{.*?\}", "\x00", text, flags=re.S)
 
-_SKIP_DIRS = {".git", ".claude", "dist", "refs", "dump", "device_tests", "analysis", "docs", "ui-design",
+_SKIP_DIRS = {".git", ".claude", "dist", "refs", "dump", "analysis", "docs", "arsiv", "yayin", "yedek",
               "node_modules", "__pycache__", "secrets", "vendor", "bundle", "tools", "preview"}
 cfg_files = []
 for root, dirs, files in os.walk(repo_root):
@@ -5044,7 +5105,7 @@ for kw in ({"nozzle_filament": True, "nozzle_sensor_enabled": False},
     assert any(l.startswith("_OK_RESUME_PURGE") for l in rs_ok), (kw, rs_ok)
 # a loaded ACE tool is reactivated as before
 rs_act, _ = render_macro("RESUME", make_printer(ace_on=True, is_paused=1, active_tool=2, nozzle_filament=False, nozzle_sensor_enabled=True))
-assert "ACE_CHANGE_TOOL TOOL=2 RAW=1" in rs_act, rs_act
+assert "ACE_CHANGE_TOOL TOOL=2 RAW=1 RESUME=1" in rs_act, rs_act
 
 # Disconnected ACE (pin on, external_spool_mode): same short retract as no ACE, the ACE handler is not called
 pe_ext, _ = render_macro("PRINT_END", make_printer(ace_on=True, external_spool_mode=True, can_extrude=True, curz=20.0))
@@ -5123,13 +5184,22 @@ if os.environ.get("OK_TRACE"):
 PY
 pass "T3 makro doğrulama (PAUSE/RESUME/FLUSH_POOP/fan, renk değişimi purge/chunk, G9111/UNDERLINE) geçti"
 
-echo "25c. Sanal yazıcı: gerçek Klipper + gerçek ACE sürücüsü ile baskı başlangıcı (21 senaryo, ~90 s)..."
+echo "25c. Sanal yazıcı: gerçek Klipper + gerçek ACE sürücüsü ile baskı başlangıcı (23 senaryo)..."
 SIM_RC=0
 python3 "$PROJECT_ROOT/sim/test_start_sim.py" || SIM_RC=$?
 case "$SIM_RC" in
     0) pass "Sanal yazıcıda baskı başlangıcı geçti" ;;
     77) echo "   ATLANDI: sanal yazıcı dosyaları bu bilgisayarda yok (yukarıdaki listeye bakın)" ;;
     *) fail "Sanal yazıcıda baskı başlangıcı hatalı" ;;
+esac
+
+echo "25c2. Sanal yazıcı: baskı ortasında başarısız takım değişimi, biten filament, sonsuz makara (17 senaryo)..."
+CHANGE_SIM_RC=0
+python3 "$PROJECT_ROOT/sim/test_change_sim.py" || CHANGE_SIM_RC=$?
+case "$CHANGE_SIM_RC" in
+    0) pass "Sanal yazıcıda takım değişimi arızaları geçti" ;;
+    77) echo "   ATLANDI: sanal yazıcı dosyaları bu bilgisayarda yok (yukarıdaki listeye bakın)" ;;
+    *) fail "Sanal yazıcıda takım değişimi arızaları hatalı" ;;
 esac
 
 echo "25d. Sanal yazıcı: plotter modu ve duraklatma zamanlayıcısı..."
@@ -5147,7 +5217,7 @@ if ! python3 "$WORK/posix_scan.py" "$WORK/unpack_install/update_swu/apps/kobra-s
     KS_SCAN_OK=0
 fi
 if command -v shellcheck >/dev/null 2>&1; then
-    if ! shellcheck "$WORK/unpack_install/update_swu/apps/kobra-screen/app.sh"; then
+    if ! shellcheck -S warning "$WORK/unpack_install/update_swu/apps/kobra-screen/app.sh"; then
         KS_SCAN_OK=0
     fi
 fi

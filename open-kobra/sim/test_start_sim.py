@@ -77,6 +77,9 @@ SCENARIOS = {
     "ace_empty_nozzle": P(G(), **ACE(-1)),
     "ace_other_slot":   P(G(), **ACE(2)),
     "ace_t3":           P(G(tool="T3"), **ACE(0)),
+    # the ACE pulls by friction: slot 3 slips and needs more than one pull (seen on the printer, 29 Dec 2026)
+    "ace_slips":        P(G(), slip={2: 1.0}, **ACE(2)),
+    "ace_slips_more":   P(G(), slip={2: 0.4}, **ACE(2)),
     "ace_switched_off": P(G(), ["SET_PIN PIN=ACE_Pro VALUE=0"] + PRINT, **ACE(-1, filament=True)),
     "hot_restart":      P(G(), t_ext=228., t_bed=68., **ACE(0)),
     "already_homed":    P(G(), ["G28"] + PRINT),
@@ -162,10 +165,12 @@ def check_start(ev, sc, accel=LIMITS["accel"]):
     if len(pad) < 10 or min(m["v"] for m in pad) < 190 or min(m["acc"] for m in pad) < 15000:
         bad.append("silicone wiper: want 5 fast left-right passes, got %d strokes" % len(pad))
     # chute purge: filament hanging outside the nozzle at the moment of the first slow throw after it
-    tip = top = base = 0.; blob = 0.; t_throw = t_snap = None; snap = []
+    tip = top = base = 0.; blob = 0.; t_throw = t_snap = None; snap = []; unloading = False
     for m in st:
         if dE(m):
             tip += dE(m)
+            if unloading and dE(m) < 0: top += dE(m)       # slow pulls after the unload only take the old filament further away
+            unloading = dE(m) < -50 or (unloading and dE(m) < 0)
             if tip > top: blob += tip - top; top = tip
             if m["b"][0] < 255: top = tip      # cut / unloaded away from the chute
             if within(m, "_OK_RETRACT_IF_HOT"): base = tip
@@ -203,6 +208,8 @@ def check(name, ev, sc):
     ix = [i for i, x in enumerate(ev) if x["k"] == "script" and x["s"].startswith(("SDCARD", "G9111"))] + [len(ev)]
     parts = [ev[a:b] for a, b in zip(ix, ix[1:])]; end = [x for x in ev if x["k"] == "end"]; bad = []; N = {}
     if len(parts) != sc.get("prints", 1): bad.append("%d of %d prints started" % (len(parts), sc.get("prints", 1)))
+    for x in ev:
+        if x["k"] == "jam": bad.append("slot %d was fed while another filament was still in the shared tube: %s" % (x["s"], x["tips"]))
     if sc["expect"] == "abort":
         p = parts[0]
         if any(within(m, "UNDERLINE") for m in p if m["k"] == "mv"): bad.append("a stopped start must not draw the purge line")

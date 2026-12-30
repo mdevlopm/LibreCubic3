@@ -12,13 +12,13 @@ For end-user installation steps see the [main README](../README.md). This file c
 |---|---|---|
 | `kobra-screen` | `/useremain/home/rinkhals/apps/kobra-screen` | Touchscreen UI for mainline Klipper + Moonraker; fonts are used from Rinkhals' `opt/rinkhals/ui/assets/` (default: **disabled**) |
 | `ace-standalone` | `/useremain/home/rinkhals/apps/ace-standalone` | ACE Pro drying/filament web panel for use without the Klipper ACE driver, port `8890`, printer-local only (`127.0.0.1`; network access needs `bind_host` + access key) (default: **disabled**) |
-| `05-open-kobra-guard` | `/useremain/home/rinkhals/apps/05-open-kobra-guard` | Lightweight boot guard that runs before vanilla-klipper; restores `leviq3.py` / `open_kobra_homing.cfg` from a persistent copy if deleted or corrupted, otherwise temporarily disables the matching `[include ...]` line (opens no UI or ports; default: **enabled**) |
+| `05-open-kobra-guard` | `/useremain/home/rinkhals/apps/05-open-kobra-guard` | Lightweight boot guard that runs before vanilla-klipper; restores `leviq3.py` / `open_kobra_homing.cfg` from a persistent copy if deleted or corrupted, and the ACE driver if a vanilla-klipper update replaced it, otherwise temporarily disables the matching `[include ...]` line (opens no UI or ports; default: **enabled**) |
 | ACE Pro driver | `<vanilla-klipper>/klippy/extras/ace/`, `temperature_ace.py` | Replaces the vanilla-klipper app's ACE driver (originals are backed up) |
 | numpy | `<vanilla-klipper>/lib/python3.11/site-packages/` | numpy 1.24.4 for uClibc, for Klipper's resonance tools; skipped if already present, failures only warn |
 | `leviq3.py` | `<vanilla-klipper>/klippy/extras/leviq3.py` | Klipper LeviQ3 extension (works with `probe` / `probe_ks1` and optionally `cs1237`) |
 | Persistent LeviQ3 copy | `/useremain/home/rinkhals/open-kobra/leviq3.py`, `leviq3.cfg`, `restore-leviq3.sh` | Restore source after vanilla-klipper or Rinkhals updates |
 | `leviq3.cfg` | `/useremain/home/rinkhals/printer_data/config/leviq3.cfg` | Default Kobra 3 `[leviq3]` configuration (state file: `printer_data/config/leviq3_state.json`) |
-| `open_kobra_homing.cfg` | `/useremain/home/rinkhals/printer_data/config/open_kobra_homing.cfg` | Sensorless XY homing protection (no re-drive of an already homed axis, back-off before/after homing, stall-clear wait and TMC current protection; `[gcode_macro G28]` compatible with `[safe_z_home]`), the stock Kobra 3 Y limit (`position_max: 260`) and X interpolation, and overrides of the vanilla-klipper print start: `NOZZLE_WIPE_SEQUENCE` (probe next to the wiper, then scrub 0.35 mm above that height), `G9111` (heat and purge over the chute, retract before travelling, probe at 140 °C, `bed_mesh`/`home_z` options set by the screen), a shorter `UNDERLINE` purge line, `_OK_PARK_PURGE` and `_OK_RETRACT_IF_HOT` |
+| `open_kobra_homing.cfg` | `/useremain/home/rinkhals/printer_data/config/open_kobra_homing.cfg` | Sensorless XY homing protection (no re-drive of an already homed axis, back-off before/after homing, stall-clear wait and TMC current protection; `[gcode_macro G28]` compatible with `[safe_z_home]`), the stock Kobra 3 Y limit (`position_max: 260`) and X interpolation, and overrides of the vanilla-klipper print start: `NOZZLE_WIPE_SEQUENCE` (probe next to the wiper, then scrub 0.35 mm above that height), `G9111` (heat and purge over the chute, retract before travelling, probe at 140 °C, `bed_mesh`/`home_z` options set by the screen), a shorter `UNDERLINE` purge line, `_OK_PARK_PURGE` and `_OK_RETRACT_IF_HOT`. Z homes by touching the middle of the bed, where a paused part stands: while a print is paused `G28` with Z is refused, and so is `RESUME` after the motors were switched off |
 | `open_kobra_limits.cfg` | `/useremain/home/rinkhals/printer_data/config/open_kobra_limits.cfg` | User limits managed by kobra-screen (empty at first; kept on reinstall) |
 | Include block | `/useremain/home/rinkhals/printer_data/config/printer.klipper.cfg` | `[include leviq3.cfg]`, `[include open_kobra_homing.cfg]` and `[include open_kobra_limits*.cfg]` are added just above the `SAVE_CONFIG` block of the `printer.klipper.cfg` read only by vanilla-klipper |
 | Version marker | `/useremain/home/rinkhals/.open-kobra-version` | Installed package version (from `VERSION`) |
@@ -72,6 +72,8 @@ Run the test suite:
 ```
 
 The Klipper config parser test needs a Klipper checkout and the vanilla-klipper app sources; point `KLIPPER_SRC` and `VANILLA_KLIPPER_SRC` at them, otherwise that test is skipped.
+
+`sim/` runs the printer's own Klipper with the real ACE driver under `qemu-arm`: print start (`test_start_sim.py`), tool changes that go wrong and spools that end in the middle of a print (`test_change_sim.py`) and Plotter mode (`test_plot_sim.py`). It needs files from a printer and is skipped without them.
 
 ## Preparing the USB stick and installing
 

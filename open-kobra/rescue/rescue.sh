@@ -43,6 +43,15 @@ RECHECK_DELAY="${OPEN_KOBRA_RESCUE_RECHECK_DELAY:-60}"
 START_STABLE_DELAY="${OPEN_KOBRA_RESCUE_START_STABLE_DELAY:-1}"
 LOG_MAX_BYTES="${OPEN_KOBRA_RESCUE_LOG_MAX_BYTES:-65536}"
 
+# The hook runs before Rinkhals: the stock firmware has no cmp (same fallback as the installer).
+if ! command -v cmp >/dev/null 2>&1; then
+    cmp() {
+        [ "$1" = "-s" ] && shift
+        [ -f "$1" ] && [ -f "$2" ] || return 2
+        [ "$(md5sum < "$1")" = "$(md5sum < "$2")" ]
+    }
+fi
+
 trim_log_if_needed() {
     [ -f "$RESCUE_LOG" ] || return 0
     CUR_BYTES=$(wc -c < "$RESCUE_LOG" 2>/dev/null | tr -d ' \t\r\n' || echo 0)

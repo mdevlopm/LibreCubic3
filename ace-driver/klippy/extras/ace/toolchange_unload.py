@@ -4,6 +4,8 @@ from .config import (
     SENSOR_TOOLHEAD,
     SENSOR_RDM,
     FILAMENT_STATE_BOWDEN,
+    UNLOAD_EXTRA_PULLS,
+    UNLOAD_PULL_SECONDS,
     get_instance_from_tool,
     get_local_slot,
 )
@@ -50,13 +52,15 @@ class ToolchangeUnloadHelper:
                 ace_inst._disable_feed_assist(local_slot)
 
             ace_inst.wait_ready()
-            ace_inst._retract(local_slot, length=retract_length, speed=retract_speed)
-
+            # Extruder first: _retract() returns only when the ACE has finished, and as long as the
+            # extruder gears hold the filament the ACE alone only slips on it.
             # Relative extrusion for this move only; the print's own E mode is restored
             mgr.gcode.run_script_from_command("SAVE_GCODE_STATE NAME=_ace_cycle_retract")
             mgr.gcode.run_script_from_command("M83")
             mgr.gcode.run_script_from_command(f"G1 E-{retract_length} F{retract_speed_mmmin}")
             mgr.gcode.run_script_from_command("RESTORE_GCODE_STATE NAME=_ace_cycle_retract")
+            ace_inst._retract(local_slot, length=retract_length, speed=retract_speed)
+            mgr._wait_toolhead_move_finished()
 
             ace_inst.wait_ready()
             motion_time = retract_length / retract_speed
@@ -99,6 +103,52 @@ class ToolchangeUnloadHelper:
                 f"ACE: Warning - current tool {current_tool} has no instance, "
                 f"cannot coordinate ACE retraction"
             )
+
+    def _pull_until_sensor_clears(self, instance, local_slot, tool_index, speed, park_length):
+        """
+        Finish an unload that one fixed-length pull did not complete (toolhead sensor only).
+
+        The ACE moves filament by friction and slips while the extruder gears still hold it, so the
+        real distance is shorter than the commanded one. Like the stock firmware, pull with both
+        motors at the same slow speed until the toolhead sensor clears (at most UNLOAD_EXTRA_PULLS
+        times UNLOAD_PULL_SECONDS), then let the ACE alone pull the tip out of the tube part that
+        all slots share.
+
+        Returns:
+            bool: True when the sensor is clear and the tube was freed
+        """
+        mgr = self.manager
+        blocked = lambda: mgr.get_instant_switch_state(SENSOR_TOOLHEAD)
+        extruder_until = 0.0
+
+        def keep_pulling():
+            nonlocal extruder_until
+            if not blocked():
+                return "toolhead sensor clear"
+            now = mgr.reactor.monotonic()
+            if now < pull_end and now > extruder_until - 0.5:
+                # in steps of 1 s: a queued move cannot be taken back when the sensor clears
+                mgr._extruder_move(-speed, speed, wait_for_move_end=False)
+                extruder_until = max(now, extruder_until) + 1.0
+            return None
+
+        pull = 0
+        while blocked() and pull < UNLOAD_EXTRA_PULLS and not instance._is_slot_empty(local_slot):
+            pull += 1
+            mgr.gcode.respond_info(
+                f"ACE: T{tool_index} is still at the toolhead sensor - slow pull {pull}/{UNLOAD_EXTRA_PULLS} "
+                f"(extruder + ACE, up to {UNLOAD_PULL_SECONDS:.0f}s at {speed:.0f}mm/s)"
+            )
+            instance.wait_ready()
+            pull_end = mgr.reactor.monotonic() + UNLOAD_PULL_SECONDS
+            keep_pulling()
+            instance._retract(
+                local_slot, UNLOAD_PULL_SECONDS * speed, speed, early_stop_callback=keep_pulling)
+            mgr._wait_toolhead_move_finished()
+        if blocked():
+            return False
+        mgr.gcode.respond_info(f"ACE: T{tool_index} left the toolhead sensor - freeing the tube")
+        return instance._smart_unload_slot(local_slot, length=park_length)
 
     @toolchange_in_progress_guard
     def smart_unload(self, tool_index=-1, prepare_toolhead=True, keep_heater=False, safe_unknown=False):
@@ -240,6 +290,12 @@ class ToolchangeUnloadHelper:
 
                 # Wait for extruder to finish
                 mgr._wait_toolhead_move_finished()
+
+                # Judge the sensor only now: the ACE pull ends seconds before the extruder's
+                if not unload_ok and not mgr.has_rdm_sensor():
+                    unload_ok = self._pull_until_sensor_clears(
+                        instance, local_slot, tool_index, retract_speed,
+                        parkposition_to_toolhead_length)
 
                 if unload_ok and mgr.is_filament_path_free_instant():
                     mgr.state.set("ace_filament_pos", FILAMENT_STATE_BOWDEN)

@@ -68,6 +68,19 @@ def resolve_events_path(env=None, rinkhals_home=None, app_name=None, config_path
     return os.path.join(cfg_dir, stem + ".events.json")
 
 
+def trim_event_log(events, keep_newest=20):
+    """At most MAX_EVENT_LOG entries.  The ACE driver tells about 20 lines for every tool change: its old progress
+    lines go first, or an error would be gone from the history five tool changes later."""
+    extra = len(events) - MAX_EVENT_LOG
+    if extra <= 0:
+        return list(events)
+    chatter = [i for i, e in enumerate(events[:-keep_newest])
+               if e.get("source") == "ace" and e.get("severity") in ("info", "ok")][:extra]
+    drop = set(chatter)
+    kept = [e for i, e in enumerate(events) if i not in drop]
+    return kept[-MAX_EVENT_LOG:]
+
+
 def load_event_log_state(path):
     """Load `(events_list, gcode_watermark_ts)` from persistent event-log JSON."""
     if not path or not os.path.isfile(path):

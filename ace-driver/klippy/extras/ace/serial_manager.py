@@ -189,6 +189,7 @@ class AceSerialManager:
 
         self._reconnect_timestamps = []      # List of monotonic times of reconnect attempts
         self._last_connected_time = 0.0      # Monotonic time of last successful connect
+        self._last_seen_time = 0.0           # Monotonic time of the last disconnect (is_ace_absent)
         self._missing_reported = False       # "No ACE device found" already shown on console
         self._counter_reset_time = 0.0       # Time when counter was last reset
         self._reconnect_backoff = 5.0        # Current backoff delay (increases on failure)
@@ -865,8 +866,16 @@ class AceSerialManager:
                         )
 
                 return True
-        except SerialException as e:
+        except Exception as e:
+            # Not only SerialException: when the USB device disappears right after open(), pyserial lets
+            # OSError and termios.error through. This runs in a reactor timer, where an escaping
+            # exception shuts Klipper down and ends the print.
             self.gcode.respond_info(f"ACE[{self.instance_num}]: Connection failed: {e}")
+            if self._connected:
+                retry_timer, self.connect_timer = self.connect_timer, None
+                self.disconnect()       # half open: close the port, stop what was started
+                self.connect_timer = retry_timer
+                self.connection_state = "disconnected"
             self._serial = None
         return False
 
@@ -881,6 +890,8 @@ class AceSerialManager:
             except Exception as e:
                 logging.error(f"ACE[{self.instance_num}]: Error closing serial: {e}")
 
+        if self._connected:
+            self._last_seen_time = self.reactor.monotonic()
         self._connected = False
         self.read_buffer = bytearray()
         self.clear_queues()

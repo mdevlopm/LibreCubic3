@@ -278,6 +278,7 @@ class Tur2Tests(unittest.TestCase):
 
         # Pre-print warning when file requires 4210 mm (~12.8g) vs 10g remaining
         self.app.set_spool_amount("1", 10.0, unit="g", material="PETG")
+        self.app.set_spool_amount("2", 10.0, unit="g", material="PLA")  # the slot the red PLA file is mapped to
         self.app.select_tab("home")
         self.press("Yazdır", "kutu_08.gcode")
         self.assertTrue(any("Filament yetersiz" in t for t in self.texts()))

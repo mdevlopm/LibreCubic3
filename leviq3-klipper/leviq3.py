@@ -194,10 +194,15 @@ class LeviQ3:
     def _load_state(self):
         try:
             with open(self.state_file) as f:
-                return json.load(f)
+                state = json.load(f)
+            # valid JSON of another shape must not stop Klipper from starting
+            for key in ('config_z_offset', 'offered_z_offset'):
+                if isinstance(state, dict) and state.get(key) is not None:
+                    float(state[key])
+            return state if isinstance(state, dict) else {}
         except IOError:
             return {}
-        except ValueError:
+        except (ValueError, TypeError):
             logging.exception("leviq3: unreadable state file %s",
                               self.state_file)
             return {}
@@ -811,6 +816,11 @@ class LeviQ3:
         self.saved_z_offset = self._get_zoffset()
         self.saved_temp_comp = self.temp_comp
         gcmd.respond_info("leviq3: z_offset: %.4f" % (self._get_zoffset(),))
+        # The screen's wizard asks for it, or it would say "saved" for a measurement that failed
+        if not calibrated and gcmd.get_int('STRICT', 0) > 0:
+            raise self.printer.command_error(
+                "leviq3: z-offset not measured, the old value %.4f stays"
+                % (self._get_zoffset(),))
 
     cmd_LEVIQ_AUTO_ZOFFSET_ON_OFF_help = "Enable or disable LEVIQ_AUTO_ZOFFSET"
     def cmd_LEVIQ_AUTO_ZOFFSET_ON_OFF(self, gcmd):

@@ -148,6 +148,7 @@ rm -rf "$SRC" 2>/dev/null || true
 # 2. vanilla-klipper
 VK_DEST=$APPS/vanilla-klipper
 log_msg "vanilla-klipper $VK_VERSION kuruluyor..."
+rm -f "$VK_DEST/.enabled" "$APPS/vanilla-klipper.enabled" 2>/dev/null; sync  # a half copy must not start at boot
 if mkdir -p "$VK_DEST" && cp -r "$STAGE/vanilla-klipper/"* "$VK_DEST/" \
         && chmod +x "$VK_DEST/app.sh" && [ -f "$VK_DEST/klippy/klippy.py" ]; then
     rm -f "$VK_DEST/.disabled" "$APPS/vanilla-klipper.disabled" 2>/dev/null || true

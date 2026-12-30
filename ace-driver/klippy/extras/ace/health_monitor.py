@@ -202,7 +202,9 @@ class ConnectionHealthMonitor:
                         mgr._connection_issue_shown = False
 
         # If we have unstable instances and haven't shown dialog yet
-        if unstable_instances and not mgr._connection_issue_shown:
+        # (one shown while idle does not count for a print started since: the print must be paused)
+        if unstable_instances and (not mgr._connection_issue_shown or (
+                not mgr._connection_issue_in_print and mgr._print_state() in ("printing", "paused"))):
             mgr._handle_connection_issue(unstable_instances, eventtime)
 
     def _handle_connection_issue(self, unstable_instances, eventtime):
@@ -254,6 +256,7 @@ class ConnectionHealthMonitor:
             mgr._show_connection_issue_dialog(unstable_instances, is_printing=False)
 
         mgr._connection_issue_shown = True
+        mgr._connection_issue_in_print = is_printing
 
     def _run_gcode_from_event(self, script):
         """Run a G-code script safely from a reactor callback greenlet."""

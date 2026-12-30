@@ -11,6 +11,7 @@ from .config import (
     get_local_slot,
     get_ace_instance_and_slot_for_tool,
 )
+from .klipper_utils import sync_gcode_position
 from .reporting import emit_error
 
 # How long a tool change waits for an empty or settling slot. The wait holds Klipper's
@@ -199,8 +200,26 @@ class ToolchangeOrchestrator:
         new_pos[3] += length
 
         toolhead.move(new_pos, speed)
+        sync_gcode_position(mgr.printer)
         if wait_for_move_end:
             toolhead.wait_moves()
+
+    def _free_tube_of_known_tool(self, tool):
+        """Sensor clear although the tool was never recorded as unloaded: pull its tip back.
+
+        After an unload that failed halfway the tip can sit just above the toolhead sensor, in the
+        tube part that all slots share; the next filament would be pushed into it. With an RDM sensor
+        the clear path is proven, and an empty slot has nothing to pull.
+        """
+        mgr = self.manager
+        instance_num = get_instance_from_tool(tool)
+        if instance_num < 0 or mgr.has_rdm_sensor():
+            return
+        instance = mgr.instances[instance_num]
+        slot = get_local_slot(tool, instance_num)
+        if instance.inventory[slot].get("status", "empty") != "ready":
+            return
+        instance._smart_unload_slot(slot, length=instance.parkposition_to_toolhead_length)
 
     @toolchange_in_progress_guard
     def perform_tool_change(self, current_tool, target_tool, is_endless_spool=False):
@@ -453,6 +472,7 @@ class ToolchangeOrchestrator:
                         f"ACE: WARNING: State says '{filament_pos}' but sensors report path CLEAR - "
                         f"trusting sensors, correcting state to bowden, skipping unload."
                     )
+                    self._free_tube_of_known_tool(current_tool)
                     mgr.state.set("ace_filament_pos", FILAMENT_STATE_BOWDEN)
                 else:
                     # Sensors confirm filament is in the path - proceed with unload.
@@ -493,6 +513,9 @@ class ToolchangeOrchestrator:
             mgr.gcode.respond_info(
                 f"ACE: Endless spool mode - skipping unload of tool {current_tool} (already empty)"
             )
+            old_ace, old_slot = get_ace_instance_and_slot_for_tool(current_tool)
+            if old_ace is not None and old_ace._feed_assist_index == old_slot:
+                old_ace._disable_feed_assist(old_slot)  # the ACE would go on feeding two slots
             mgr.state.set("ace_filament_pos", FILAMENT_STATE_BOWDEN)
 
         # ===== LOAD NEW TOOL =====
@@ -572,8 +595,9 @@ class ToolchangeOrchestrator:
             # Feed assist is already enabled at the end of _feed_filament_into_toolhead
             # (_feed_to_toolhead_with_extruder_assist always ends with _enable_feed_assist).
             # Calling it again here is redundant
-            # Re-initialize runout detection baseline after successful load
-            mgr.runout_monitor.prev_toolhead_sensor_state = mgr.get_switch_state(SENSOR_TOOLHEAD)
+            # Re-initialize runout detection baseline after successful load: the load needs the sensor, so
+            # an empty sensor now means that the filament ended meanwhile, not that there never was one
+            mgr.runout_monitor.prev_toolhead_sensor_state = True
             logging.info(
                 f"ACE: Runout detection baseline reset after load - "
                 f"sensor: {'present' if mgr.runout_monitor.prev_toolhead_sensor_state else 'absent'}, "
@@ -635,6 +659,7 @@ class ToolchangeOrchestrator:
             status = f"Unloaded tool {current_tool}"
 
         gcode_move.reset_last_position()
+        mgr._awaited_tool = -1
 
         if target_tool == -1:
             mgr.state.set("ace_current_index", -1)
@@ -648,9 +673,27 @@ class ToolchangeOrchestrator:
         mgr._toolchange_load_started = False
         return status
 
+    def set_pause_position(self):
+        """After the PAUSE of a failed toolchange: RESUME returns to the print, not to the chute."""
+        mgr = self.manager
+        state, mgr._failed_change_state = getattr(mgr, "_failed_change_state", None), None
+        gcode_move = mgr.printer.lookup_object('gcode_move', None)
+        paused = getattr(gcode_move, 'saved_states', {}).get('PAUSE_STATE')
+        if not state or not paused:
+            return
+        pos = state['last_position'][:3]
+        paused['last_position'] = list(pos) + list(paused['last_position'][3:])
+        base = state.get('base_position') or (0., 0., 0.)
+        resume = mgr.printer.lookup_object('gcode_macro RESUME', None)
+        for i, name in enumerate(("pause_x", "pause_y")):
+            if name in getattr(resume, 'variables', {}):
+                mgr.gcode.run_script_from_command(
+                    f"SET_GCODE_VARIABLE MACRO=RESUME VARIABLE={name} VALUE={pos[i] - base[i]:.3f}")
+
     def restore_pre_toolchange_state(self):
         """Restore Z-hop and fan state after a failed toolchange before PAUSE (ERR-09 / C-21)."""
         mgr = self.manager
+        mgr._failed_change_state = None  # never the position of an earlier failure (a change can fail before PRE)
         if not getattr(mgr, "_pre_toolchange_done", False):
             return False
 
@@ -671,17 +714,15 @@ class ToolchangeOrchestrator:
                 except Exception:
                     pass
 
-        # 2. Restore purge_state (Z-hop and modal state)
-        mgr.gcode.run_script_from_command("RESTORE_GCODE_STATE NAME=purge_state MOVE=0")
-
-        # 3. Restore last_position in gcode_move so PAUSE_STATE saves pre-toolchange position
+        # 2. Restore purge_state (modal state). The nozzle stays where it is, over the chute: gcode_move
+        # must know that, or the next G1 (the PAUSE retract) would drive it down to the part and push
+        # the retracted filament forward again. set_pause_position() tells RESUME where to go back to.
         gcode_move = mgr.printer.lookup_object('gcode_move', None)
         if gcode_move is not None:
-            saved_states = getattr(gcode_move, 'saved_states', {})
-            if 'purge_state' in saved_states:
-                saved_pos = saved_states['purge_state'].get('last_position')
-                if saved_pos and hasattr(gcode_move, 'last_position'):
-                    gcode_move.last_position[:len(saved_pos)] = list(saved_pos)
+            gcode_move.reset_last_position()
+        mgr.gcode.run_script_from_command("RESTORE_GCODE_STATE NAME=purge_state MOVE=0")
+        state = getattr(gcode_move, 'saved_states', {}).get('purge_state', {})
+        mgr._failed_change_state = dict(state) if state.get('last_position') else None
 
         mgr._pre_toolchange_done = False
         mgr._pre_toolchange_fan_pwm = None

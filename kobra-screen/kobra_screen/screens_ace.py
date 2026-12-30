@@ -435,11 +435,19 @@ def _external_spool_row(app):
                            right_icon="next", sub=sub)])
 
 
+def _unload_by_hand(app):
+    if app.active_spool_key() != "external":
+        # The wizard pulls with the extruder only: the ACE would not wind the filament up
+        app.notify(app.tr("Nozulda ACE filamenti var. Yuva sayfasındaki \"Geri çek\" ile çıkar."))
+    else:
+        app.start_wizard("unload")
+
+
 def _manual_filament_row(app):
     locked = bool(app.heating_lock) or bool(getattr(app, "plot_active", False))  # both wizards heat the nozzle
     return Row(46, [Button(app.tr_short("Elle yükle"), app.when(app.idle and not locked, lambda: app.start_wizard("load")),
                            "card", icon="lock" if locked else "load", align="left"),
-                    Button(app.tr_short("Elle çıkar"), app.when(app.idle and not locked, lambda: app.start_wizard("unload")),
+                    Button(app.tr_short("Elle çıkar"), app.when(app.idle and not locked, lambda: _unload_by_hand(app)),
                            "card", icon="lock" if locked else "unload", align="left")])
 
 

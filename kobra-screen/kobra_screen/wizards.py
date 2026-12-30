@@ -158,7 +158,7 @@ WIZARDS = {wizard.key: wizard for wizard in (
         Step("Isıtma", "Eksenler sıfırlanıyor, tabla ve nozul ısıtılıyor.", enter=PARK + "\nM140 S60\nM104 S170",
              wait=bed_and_nozzle(60, 170), auto=True),
         Step("Ölçüm", "Nozul siliniyor ve z-offset ölçülüyor.",
-             enter="_OK_RETRACT_IF_HOT LENGTH=10\nLEVIQ_WIPING\nLEVIQ_AUTO_ZOFFSET FORCE=1", blocking=True),
+             enter="_OK_RETRACT_IF_HOT LENGTH=10\nLEVIQ_WIPING\nLEVIQ_AUTO_ZOFFSET FORCE=1 STRICT=1", blocking=True),
         Step("Bitti", "Yeni z-offset kaydedildi. Isıtıcılar kapatıldı.", enter="M104 S0\nM140 S0"),
     ), cancel="M104 S0\nM140 S0"),
     Wizard("pid", "PID ayarı", "chart", (

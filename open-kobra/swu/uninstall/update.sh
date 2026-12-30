@@ -200,6 +200,9 @@ ensure_stock_ui() {
 
 abort_uninstall() {
     log_msg "HATA: $*"
+    if [ "${KOBRA_SCREEN_WAS_RUNNING:-0}" = "1" ]; then
+        ensure_stock_ui
+    fi
     log_msg "Kurtarma: Sorunu giderip aynı kaldırma paketini yeniden uygulayın; yedekler korundu."
     if [ -f "$ROOT/useremain/update.swu" ] && [ ! -L "$ROOT/useremain/update.swu" ]; then
         rm -f "$ROOT/useremain/update.swu" 2>/dev/null || true
@@ -753,7 +756,7 @@ fi
 
 # 6. Remove Rinkhals app dirs and enable/disable/config/installing markers
 for APP_NAME in kobra-screen ace-standalone 05-open-kobra-guard; do
-    rm -rf "$USER_APPS_DIR/$APP_NAME" "${USER_APPS_DIR}/${APP_NAME}.openkobra.new" "${USER_APPS_DIR}/${APP_NAME}.openkobra.old" || abort_uninstall "Uygulama dizini silinemedi: $USER_APPS_DIR/$APP_NAME"
+    rm -rf "${USER_APPS_DIR:?}/$APP_NAME" "${USER_APPS_DIR}/${APP_NAME}.openkobra.new" "${USER_APPS_DIR}/${APP_NAME}.openkobra.old" || abort_uninstall "Uygulama dizini silinemedi: $USER_APPS_DIR/$APP_NAME"
     [ ! -e "$USER_APPS_DIR/$APP_NAME" ] || abort_uninstall "Uygulama dizini hala duruyor: $USER_APPS_DIR/$APP_NAME"
     rm -f "$USER_APPS_DIR/${APP_NAME}.enabled" \
           "$USER_APPS_DIR/${APP_NAME}.disabled" \
@@ -762,6 +765,8 @@ for APP_NAME in kobra-screen ace-standalone 05-open-kobra-guard; do
           "$USER_APPS_DIR/${APP_NAME}.openkobra.was_disabled" || abort_uninstall "Uygulama işaretçileri silinemedi: $APP_NAME"
     log_msg "Uygulama kaldırıldı: $APP_NAME"
 done
+
+rm -rf "$RINKHALS_HOME/.openkobra-swap" 2>/dev/null || true
 
 # 7. Restore baseline modified targets atomically AFTER app removal so pre-existing files/symlinks remain intact
 if [ "$HAS_VALID_BASELINE" = "1" ]; then
@@ -817,7 +822,9 @@ fi
 sync
 
 if [ "$HAS_VALID_BASELINE" = "1" ]; then
-    rm -rf "$BASELINE_DIR" || abort_uninstall "Baseline dizini silinemedi: $BASELINE_DIR"
+    # Rename first: a power cut in the middle of rm must not leave a half baseline that blocks every later uninstall
+    rm -rf "$BASELINE_DIR.sil"
+    mv "$BASELINE_DIR" "$BASELINE_DIR.sil" && sync && rm -rf "$BASELINE_DIR.sil" || abort_uninstall "Baseline dizini silinemedi: $BASELINE_DIR"
     [ ! -e "$BASELINE_DIR" ] || abort_uninstall "Baseline dizini silindikten sonra hala duruyor: $BASELINE_DIR"
 fi
 rm -f "$TARGETS_MANIFEST" 2>/dev/null || true
@@ -830,9 +837,9 @@ for BAK_CAND in "$BAK_BASE"/open-kobra-pre-uninstall-*; do
     printf '%s\n' "$BAK_CAND"
 done | sort -r > "$PRUNE_PRE_LIST" || true
 while IFS= read -r BAK_PATH; do
-    [ -n "$BAK_PATH" ] && [ -d "$BAK_PATH" ] || continue
+    [ -n "$BAK_PATH" ] && [ -d "$BAK_PATH" ] && [ "$BAK_PATH" != "$PRE_BAK" ] || continue
     OLD_PRE=$((OLD_PRE + 1))
-    if [ "$OLD_PRE" -gt 2 ]; then
+    if [ "$OLD_PRE" -gt 1 ]; then
         rm -rf "$BAK_PATH" 2>/dev/null || log_msg "UYARI: Eski ön-kaldırma yedeği silinemedi: $BAK_PATH"
     fi
 done < "$PRUNE_PRE_LIST"

@@ -140,6 +140,17 @@ class ToolchangeSpoolHelper:
 
                 except Exception as e:
                     emit_error(mgr.gcode, f"ACE[{instance.instance_num}]: Error loading slot {slot}: {e}")
+                    if not mgr.get_switch_state(verification_sensor):
+                        # The tip is somewhere in the tube all slots share: out of it before the next slot is fed
+                        try:
+                            instance._retract(
+                                slot, speed=instance.retract_speed,
+                                length=instance.parkposition_to_rdm_length if use_rdm
+                                else instance.parkposition_to_toolhead_length)
+                        except Exception as retract_err:
+                            emit_error(mgr.gcode, f"ACE[{instance.instance_num}]: Smart load stopped, slot {slot} "
+                                                  f"could not be pulled back: {retract_err}")
+                            return False
 
         if success_count > 0:
             mgr.state.set("ace_filament_pos", FILAMENT_STATE_BOWDEN)

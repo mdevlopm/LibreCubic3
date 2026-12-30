@@ -2,6 +2,8 @@
 import json, struct, types, sys
 KP = 115.   # park position -> toolhead sensor (ace_K3.cfg parkposition_to_toolhead_length)
 GEAR = 8.   # sensor -> extruder gears: from here on the extruder decides the filament position
+NOZZLE = 60. # sensor -> nozzle tip (ace_K3.cfg toolhead_full_purge_length): what is pushed further has melted away
+TUBE = 80.  # the slots share the last part of the tube: a tip closer to the sensor than this blocks the next filament
 CRC = [None]; H = [None]
 class State:
     def __init__(s): s.tip = None; s.slot = -1; s.motion = None; s.assist = -1; s.last = 0.; s.tips = {}
@@ -33,6 +35,7 @@ class FakeSerial:
               "slots": [{"index": i, "status": "ready", "sku": "", "type": "PLA", "color": [255, 0, 0], "rfid": 0} for i in range(4)]}
         elif m in ('feed_filament', 'unwind_filament'):
             sg = 1 if m[0] == 'f' else -1; S.motion = [p['index'], sg, float(p['length']), float(p['speed'])]; A.log(m, p)
+            if sg > 0 and any(v > -TUBE for k, v in S.tips.items() if k != p['index']): A.core.ev('jam', A.core.VT[0], s=p['index'], tips=dict(S.tips))
         elif m in ('stop_feed_filament', 'stop_unwind_filament'): S.motion = None; A.log(m, p)
         elif m in ('update_feeding_speed', 'update_unwinding_speed'):
             if S.motion: S.motion[3] = float(p['speed'])
@@ -49,6 +52,8 @@ class Ace:
         ld = J.get('loaded_slot', -1); self.mat = ld
         if ld >= 0: S.tips[ld] = 50.; S.assist = ld
         self.stub = J.get('stub', 0.)   # cut-off piece left between cutter and nozzle
+        # {slot: share}: the ACE slips on this slot while the extruder gears hold it, and the gears pull back only this share
+        self.slip = {int(k): v for k, v in J.get('slip', {}).items()}
         H[0] = self; sim.r.register_timer(self.tick, sim.r.NOW)
     def log(self, m, p): self.core.ev('ace', self.core.VT[0], s=m, p=p)
     def extruder(self, now):
@@ -67,10 +72,11 @@ class Ace:
         if dt <= 0: return
         S.last = now; de = self.extruder(now)
         ing = [k for k, v in S.tips.items() if v >= GEAR]
-        for k in ing: S.tips[k] += de if len(ing) == 1 else 0.
+        for k in ing: S.tips[k] += (de * self.slip.get(k, 1.) if de < 0 else de) if len(ing) == 1 else 0.; S.tips[k] = min(S.tips[k], NOZZLE)
         if S.motion:
             k, sg, left, sp = S.motion; st = min(left, sp * dt)
-            if not (S.tips[k] >= GEAR and sg > 0): S.tips[k] = S.tips[k] + sg * st if not (S.tips[k] >= GEAR) or sg < 0 else S.tips[k]
+            if k in self.slip and sg < 0 and S.tips[k] >= GEAR: pass
+            elif not (S.tips[k] >= GEAR and sg > 0): S.tips[k] = S.tips[k] + sg * st if not (S.tips[k] >= GEAR) or sg < 0 else S.tips[k]
             if sg > 0 and S.tips[k] > GEAR and k not in ing: S.tips[k] = GEAR
             S.motion[2] = left - st
             if S.motion[2] <= 1e-6: S.motion = None

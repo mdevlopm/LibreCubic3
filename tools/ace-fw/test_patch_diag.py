@@ -6,6 +6,7 @@ not only by disassembly.
 """
 
 import os
+import subprocess
 import struct
 import sys
 import unittest
@@ -14,7 +15,10 @@ sys.path.insert(0, os.path.dirname(__file__))
 
 import patch_diag as pd
 
-ROOT = os.path.join(os.path.dirname(__file__), "..", "..")
+ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
+if not os.path.isdir(os.path.join(ROOT, "refs")):  # a git worktree: refs/ lies only in the main checkout
+    ROOT = os.path.dirname(subprocess.run(["git", "-C", ROOT, "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                                          capture_output=True, text=True).stdout.strip())
 SRC = os.environ.get("ACE_86K_IMAGE") or os.path.join(ROOT, "refs", "ace-fw", "ACE_V1.3.86K_cooldown60.bin")
 
 

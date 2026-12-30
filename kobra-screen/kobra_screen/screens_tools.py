@@ -310,10 +310,10 @@ def maintenance_page(app, arg):
         else:
             prog_txt = "%.0f / %.0f %s" % (elapsed, threshold, unit_txt)
 
-        def edit_thresh(iid=item_id, lbl=item["label"], met=metric):
+        def edit_thresh(iid=item_id, lbl=item["label"], met=metric, current=threshold):
             title = "%s (%s)" % (app.tr(lbl), app.tr("saat, 0=kapalı") if met == "hours" else app.tr("baskı, 0=kapalı"))
             app.keypad(title, 0, 5000, lambda val, iid=iid: app.set_maintenance_threshold(iid, val), digits=4,
-                       initial=threshold)
+                       initial=current)
 
         item_rows.append(Row(48, [
             Button(app.tr(item["label"]), edit_thresh, "outline_danger" if due else "card",

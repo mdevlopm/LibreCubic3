@@ -894,6 +894,7 @@ STRINGS = {
     'Yazıcıya kopyalanır': 'Yazıcıya kopyalanır',
     'Yazıcıya kopyalandı: %s': 'Yazıcıya kopyalandı: %s',
     'Yazıcı meşgul': 'Yazıcı meşgul',
+    'Klipper meşgul. Süren adım bitince duraklayacak.': 'Klipper meşgul. Süren adım bitince duraklayacak.',
     'Yazıcıya kopyalandı, baskı başlatılamadı: %s': 'Yazıcıya kopyalandı, baskı başlatılamadı: %s',
     # Theme selection
     'Tema': 'Tema',

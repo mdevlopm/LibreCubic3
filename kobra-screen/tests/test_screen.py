@@ -1992,8 +1992,8 @@ class LvglTests(unittest.TestCase):
                 res = subprocess.run(["sh", app_sh, "start"], env=fail_env, capture_output=True, text=True)
                 # start now returns 0 immediately (supervisor launched)
                 self.assertEqual(res.returncode, 0)
-                # Give the supervisor time to detect the crash and trigger fallback
-                deadline = time.monotonic() + 3.0
+                # Give the supervisor time to detect the crash, ask Moonraker for a print and trigger fallback
+                deadline = time.monotonic() + 8.0
                 while time.monotonic() < deadline:
                     if (os.path.exists(os.path.join(rinkhals_home, "apps", "kobra-screen", ".disabled")) and
                         os.path.exists(k3_started_flag)):

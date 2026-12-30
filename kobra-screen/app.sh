@@ -25,6 +25,7 @@ STOCK_GK_DIR="${KOBRA_STOCK_GK_DIR:-/userdata/app/gk}"
 WIFI_IFACE="${KOBRA_WIFI_IFACE:-wlan0}"
 MAX_CRASHES="${KOBRA_MAX_CRASHES:-2}"
 CRASH_WINDOW_SEC="${KOBRA_CRASH_WINDOW_SEC:-60}"
+PRINT_RETRY_SEC="${KOBRA_PRINT_RETRY_SEC:-10}"
 
 get_k3sysui_pids() {
     FOUND=""
@@ -423,12 +424,27 @@ restart_stock_ui() {
     fi
 }
 
+# True while a print is printing or paused. Stock mode stops Klipper, so a crashing screen must not end the print.
+print_in_progress() {
+    for _try in 1 2; do
+        REPLY=$(wget -q -T 5 -O - "http://$HOST:$PORT/printer/objects/query?print_stats" 2>/dev/null)
+        if [ "$REPLY" != "" ]; then
+            printf '%s' "$REPLY" | grep -Eq '"state": *"(printing|paused)"'
+            return $?
+        fi
+        [ "$_try" -eq 1 ] && sleep 1
+    done
+    return 1
+}
+
 fallback_to_stock_mode() {
     mkdir -p "$LOG_DIR" 2>/dev/null || true
     printf '%s: kobra-screen failed/crashed; disabling open mode apps and restoring stock K3SysUi\n' \
         "$(date '+%Y-%m-%d %H:%M:%S')" >> "$LOG_FILE" 2>/dev/null || true
     disable_open_mode_apps
     if command -v stop_app >/dev/null 2>&1; then
+        # Within ~15 s of boot klippy has not replaced gklib yet, and stopping vanilla-klipper starts another gklib.
+        command -v kill_by_name >/dev/null 2>&1 && kill_by_name gklib 15 >> "$LOG_FILE" 2>&1
         stop_app vanilla-klipper >> "$LOG_FILE" 2>&1 || true
     fi
     restart_stock_ui
@@ -725,7 +741,11 @@ start() {
                 done
                 CRASH_TIMES="$NEW_LIST $NOW_TS"
                 CRASH_COUNT=$((CRASH_COUNT + 1))
-                if [ "$CRASH_COUNT" -ge "$MAX_CRASHES" ]; then
+                if [ "$CRASH_COUNT" -ge "$MAX_CRASHES" ] && print_in_progress; then
+                    printf '%s: kobra-screen crash loop during a print; the print goes on, next screen start in %ss\n' \
+                        "$(date '+%Y-%m-%d %H:%M:%S')" "$PRINT_RETRY_SEC"
+                    sleep "$PRINT_RETRY_SEC"
+                elif [ "$CRASH_COUNT" -ge "$MAX_CRASHES" ]; then
                     printf '%s: kobra-screen crash loop detected (%d crashes in %ss); switching to stock mode\n' \
                         "$(date '+%Y-%m-%d %H:%M:%S')" "$CRASH_COUNT" "$CRASH_WINDOW_SEC"
                     fallback_to_stock_mode

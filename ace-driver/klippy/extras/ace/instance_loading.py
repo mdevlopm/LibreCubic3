@@ -436,13 +436,16 @@ class InstanceLoadingMixin:
                     f"{call_count} polls)"
                 )
 
-                if sensor_efficiency > 90:
-                    extra_length = self.parkposition_to_toolhead_length
+                # The path is free only when the tip is parkposition_to_toolhead_length above
+                # the sensor. What the ACE pulled before the sensor cleared does not count: until
+                # then it may have slipped on filament that the extruder still held.
+                pulled_after_clear = max(0.0, length - sensor_trigger_time * self.retract_speed)
+                extra_length = round(self.parkposition_to_toolhead_length - pulled_after_clear)
+                if not has_rdm and extra_length >= 10:
                     extra_speed = self.retract_speed / 2
                     self.gcode.respond_info(
-                        f"ACE[{self.instance_num}]: Suspicious late sensor trigger - "
-                        f"Retracting extra parkposition_to_toolhead_length to ensure clear path: "
-                        f"(Length: {extra_length:.2f}mm, "
+                        f"ACE[{self.instance_num}]: Sensor cleared late - pulling on until the "
+                        f"tube is free (Length: {extra_length:.2f}mm, "
                         f"{extra_speed:.1f}mm/s)"
                     )
 

@@ -247,6 +247,31 @@ class TestACEIAP(unittest.TestCase):
         received = self.fake.get_received_data()
         self.assertEqual(received, img)
 
+    def test_boot_info_repair_chunk_follows_the_image(self):
+        img = self._make_valid_image(4096)
+        uploader = ace_iap.IAPUploader(self.port)
+        self.assertTrue(uploader._open())
+        try:
+            uploader.pre_check()
+            size, img_crc, version = ace_iap.validate_image(img)
+            uploader.upgrade_start(size, img_crc, version)
+            uploader.send_chunks(img)
+            uploader.repair_boot_info(ace_iap.BASE_ADDR + size, "V1.0.1")
+        finally:
+            uploader._close()
+        received = self.fake.get_received_data()
+        self.assertEqual(received[:len(img)], img)  # the image itself is unchanged
+        repair = received[len(img):]
+        self.assertEqual(len(repair), 128)
+        self.assertEqual(repair[:64], b"\xff" * 64)
+        self.assertEqual(repair[64:80], b"V1.0.1".ljust(16, b"\x00"))  # lands on the info block
+        self.assertEqual(repair[80:], b"\x00" * 48)
+
+    def test_boot_info_repair_rejects_long_version(self):
+        uploader = ace_iap.IAPUploader(self.port)
+        with self.assertRaises(ValueError):
+            uploader.repair_boot_info(ace_iap.BASE_ADDR, "V" * 16)
+
     def test_chunk_retry_on_write_error2(self):
         img = self._make_valid_image(4096)
         self.fake.set_fail_chunk(5, max_failures=1)

@@ -41,7 +41,7 @@ class App(_AppSettingsMixin, _AppSpoolsMixin, _AppPollingMixin, _AppAceMixin,
 
     def __init__(self, client, run_async=None, cache_dir=None, max_thumbnails=MAX_CACHED_THUMBNAILS,
                  on_return_to_stock=None, rinkhals_home=None, app_root=None, app_name=None,
-                 rollback_timeout=30.0, wifi=None, reboot_fn=None, touch_backend=None, clock_fn=None,
+                 rollback_timeout=120.0, wifi=None, reboot_fn=None, touch_backend=None, clock_fn=None,
                  lang=None, config_path=None, display_backend=None, beeper_backend=None,
                  wall_clock_fn=None, run_urgent=None, config=None, usb_root=None, theme_name=None):
         self.client = client
@@ -158,6 +158,7 @@ class App(_AppSettingsMixin, _AppSpoolsMixin, _AppPollingMixin, _AppAceMixin,
         self.limits_dirty = False
         self._pending_rollback_prev = None
         self._limits_rollback = None
+        self._limits_restart_seen = True
         self._rolling_back = False
         self.content_bottom = 0
         self.dirty = True
@@ -184,6 +185,7 @@ class App(_AppSettingsMixin, _AppSpoolsMixin, _AppPollingMixin, _AppAceMixin,
         )
         self.event_log, self._gcode_watermark = tracker.load_event_log_state(self.events_path)
         self._events_io_lock = threading.Lock()
+        self._events_seq = self._events_saved_seq = 0
         self._seen_gcode_errors = {}  # (ts, text) -> ts of gcode_store lines already handled
         self._seen_toolchange_gcodes = {}  # (ts, text) -> ts of toolchange gcode_store lines handled
         self._ace_info_logged = {}  # text -> wall time it was last put in the event log (duplicate filter)
@@ -409,6 +411,9 @@ class App(_AppSettingsMixin, _AppSpoolsMixin, _AppPollingMixin, _AppAceMixin,
 
     @property
     def printing(self):
+        with self._lock:
+            if self.state.connected and self.state.klippy in ("shutdown", "error"):
+                return False  # the job died with Klipper; the last polled print_stats still says "printing"
         return self.print_state in ("printing", "paused")
 
     @property
@@ -458,6 +463,8 @@ class App(_AppSettingsMixin, _AppSpoolsMixin, _AppPollingMixin, _AppAceMixin,
             self.run_async(self._sync_gcode_errors)
         elif need_meta:
             self.run_async(lambda: self.load_metadata(arg))
+        elif page == "file":
+            self.run_async(lambda: self.recheck_metadata(arg))
         elif page == "limits":
             self.run_async(self.refresh_limits)
         elif page == "wifi":
@@ -575,6 +582,9 @@ class App(_AppSettingsMixin, _AppSpoolsMixin, _AppPollingMixin, _AppAceMixin,
             return False
         if self.heating_lock and self.wizard_heats(key):
             self.notify(self.tr("Isıtma kilidi açık"))
+            return False
+        if self.printing:  # a print started elsewhere while the question was on the screen
+            self.notify(self.tr("Yazıcı meşgul"))
             return False
         with self._lock:
             self.wizard = wizards.Run(wizards.WIZARDS[key])

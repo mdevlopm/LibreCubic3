@@ -137,7 +137,8 @@ def safe_upload_name(rel_path):
     cleaned = "".join(ch for ch in base if ch >= " " and ch not in ('"', "/", "\\", "\x7f")).strip()
     if cleaned in ("", ".", ".."):
         return "usb_print.gcode"
-    return cleaned
+    stem, ext = os.path.splitext(cleaned)
+    return stem + ext.lower()  # Klipper opens only .gcode/.gco/.g in lower case ("Unable to open file")
 
 
 def resolve_usb_file(mount_root, rel_path, extensions=None):

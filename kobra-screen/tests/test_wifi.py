@@ -177,7 +177,7 @@ class NetworkLayerTests(unittest.TestCase):
             with open(conf_path, "r", encoding="utf-8") as f:
                 updated = f.read()
             self.assertIn('ssid="Atolye5G"', updated)
-            self.assertIn('psk="My\\"Pass\\\\123!"', updated)
+            self.assertIn('psk="My"Pass\\123!"', updated)  # wpa_supplicant does not unescape
             self.assertIn('ssid="OldNet"', updated)
 
             # Password must never appear in any executed command args

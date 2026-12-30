@@ -23,7 +23,7 @@ _KEYBOARD_LAYERS = {
     "num": (
         tuple((c, c, 1.0) for c in "1234567890"),
         tuple((c, c, 1.0) for c in "-/:;()$&@\""),
-        tuple((c, c, 1.0) for c in ".?!'\#"),
+        tuple((c, c, 1.0) for c in ".?!'\\#"),
         tuple((c, c, 1.0) for c in "*+=%^_"),
         (("<-", "bksp", 2.0),),
         (("abc", "layer:lower", 1.5), ("#+=", "layer:sym", 1.5), ("Boşluk", " ", 3.0)),

@@ -19,7 +19,7 @@ WPA_CONF_CANDIDATES = (
 )
 BIN_SEARCH_DIRS = ("/usr/sbin", "/sbin", "/usr/bin", "/bin")
 _HEX_RE = re.compile(r"^[0-9a-fA-F]{64}$")
-_KV_QUOTED_RE = re.compile(r'^([A-Za-z0-9_]+)\s*=\s*"((?:[^"\\]|\\.)*)"(?:\s*#.*)?$')
+_KV_QUOTED_RE = re.compile(r'^([A-Za-z0-9_]+)\s*=\s*"(.*)"(?:\s*#.*)?$')
 _KV_PLAIN_RE = re.compile(r"^([A-Za-z0-9_]+)\s*=\s*([^\s#]+)(?:\s*#.*)?$")
 _INET_ADDR_RE = re.compile(r"\binet(?:\s+addr:|\s+)(\d+\.\d+\.\d+\.\d+)")
 
@@ -104,23 +104,6 @@ def decode_wpa_ssid(raw):
         out.extend(raw[i].encode("utf-8", errors="replace"))
         i += 1
     return out.decode("utf-8", errors="replace")
-
-
-def _escape_wpa_quoted(value):
-    return value.replace("\\", "\\\\").replace('"', '\\"')
-
-
-def _unescape_wpa_quoted(value):
-    out = []
-    i = 0
-    while i < len(value):
-        if value[i] == "\\" and i + 1 < len(value):
-            out.append(value[i + 1])
-            i += 2
-        else:
-            out.append(value[i])
-            i += 1
-    return "".join(out)
 
 
 def _read_proc_cmdline(proc_dir):
@@ -276,26 +259,8 @@ def validate_password(password, flags=""):
 
 def _brace_delta(line):
     """`{` minus `}` in one wpa_supplicant.conf line, ignoring "quoted text" (SSIDs, PSKs) and # comments."""
-    delta = 0
-    quoted = False
-    escaped = False
-    for ch in line:
-        if escaped:
-            escaped = False
-        elif quoted:
-            if ch == "\\":
-                escaped = True
-            elif ch == '"':
-                quoted = False
-        elif ch == "#":
-            break
-        elif ch == '"':
-            quoted = True
-        elif ch == "{":
-            delta += 1
-        elif ch == "}":
-            delta -= 1
-    return delta
+    line = re.sub(r'".*"', "", line).split("#", 1)[0]  # wpa_supplicant: a value ends at the last quote
+    return line.count("{") - line.count("}")
 
 
 def parse_wpa_conf(text):
@@ -328,7 +293,7 @@ def parse_wpa_conf(text):
             block_lines.append(line)
             m_q = _KV_QUOTED_RE.match(stripped)
             if m_q and m_q.group(1) == "ssid":
-                block_ssid = _unescape_wpa_quoted(m_q.group(2))
+                block_ssid = m_q.group(2)
             else:
                 m_p = _KV_PLAIN_RE.match(stripped)
                 if m_p and m_p.group(1) == "ssid" and block_ssid is None:
@@ -416,19 +381,20 @@ def _ensure_ctrl_interface(header_lines):
 
 
 def _format_network_block(ssid, password=None, flags=""):
-    lines = ["network={", '\tssid="%s"' % _escape_wpa_quoted(ssid)]
+    # wpa_supplicant takes everything up to the LAST quote of the line as it is: no escaping
+    lines = ["network={", '\tssid="%s"' % ssid]
     upper_flags = str(flags or "").upper()
     if password is None:
         lines.append("\tkey_mgmt=NONE")
     else:
         if "WEP" in upper_flags and "WPA" not in upper_flags and "RSN" not in upper_flags:
             lines.append("\tkey_mgmt=NONE")
-            lines.append('\twep_key0="%s"' % _escape_wpa_quoted(password))
+            lines.append('\twep_key0="%s"' % password)
             lines.append("\twep_tx_keyidx=0")
         elif _HEX_RE.match(password):
             lines.append("\tpsk=%s" % password)
         else:
-            lines.append('\tpsk="%s"' % _escape_wpa_quoted(password))
+            lines.append('\tpsk="%s"' % password)
         if "SAE" in upper_flags and "PSK" not in upper_flags:
             lines.append("\tkey_mgmt=SAE")
     lines.append("}")

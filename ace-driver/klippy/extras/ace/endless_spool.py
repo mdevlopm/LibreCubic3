@@ -213,18 +213,15 @@ class EndlessSpool:
                     self.gcode.respond_info(f"ACE: {status}")
 
                     # File tools that were routed to the empty spool now go to its replacement
-                    tool_map = getattr(self.manager, "_tool_map", None)
-                    if tool_map:
-                        for file_tool, phys in list(tool_map.items()):
-                            if phys == from_tool:
-                                tool_map[file_tool] = current_target_tool
+                    # (without a map every file tool goes to the slot of the same number)
+                    tool_map = self.manager.get_tool_map() or {from_tool: from_tool}
+                    self.manager.set_tool_map({
+                        file_tool: current_target_tool if phys == from_tool else phys
+                        for file_tool, phys in tool_map.items()})
 
                     self.gcode.respond_info("ACE: Resuming print")
-                    runner = (
-                        getattr(self.manager.gcode, "run_script", None)
-                        or self.manager.gcode.run_script_from_command
-                    )
-                    runner("RESUME PURGE=0")
+                    # The caller (runout monitor) holds the G-code lock
+                    self.manager.gcode.run_script_from_command("RESUME PURGE=0")
 
                     return
 

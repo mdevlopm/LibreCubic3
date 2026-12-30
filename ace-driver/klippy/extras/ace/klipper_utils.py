@@ -92,6 +92,13 @@ def store_initial_tool(printer, tool_num):
     return True
 
 
+def sync_gcode_position(printer):
+    """After toolhead.move(): without this the next G1 also drives the extruder back by the same length."""
+    gcode_move = printer.lookup_object('gcode_move', None)
+    if gcode_move is not None:
+        gcode_move.reset_last_position()
+
+
 def pause_print_from_event(printer, gcode):
     """Pause the print the way Klipper's own filament_switch_sensor does.
 

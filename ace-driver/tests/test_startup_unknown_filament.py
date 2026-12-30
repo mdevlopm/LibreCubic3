@@ -454,6 +454,7 @@ class ToolchangeLoadStartedErrorPathTests(unittest.TestCase):
         self.manager.set_tool_map({0: 2, 2: 0})
         pause_macro = type("FakeMacro", (), {"variables": {"nozzle_timeout_seconds": 600}})()
         self.printer.add_object("gcode_macro PAUSE", pause_macro)
+        self.printer.add_object("delayed_gcode PAUSE_NOZZLE_TIMEOUT", object())
 
         def empty_spool(tool, **kw):
             raise RuntimeError("Load the spool, then Retry")

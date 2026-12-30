@@ -281,9 +281,13 @@ class _AppSpoolsMixin:
     def check_print_filament_warning(self, filename, meta=None):
         info_meta = meta if meta is not None else (self.meta.get(filename) or {})
         needed_mm = float(info_meta.get("filament_total") or 0.0)
-        if needed_mm <= 0.0:
+        # Several colours: the total is spread over several spools, one spool says nothing about it
+        if needed_mm <= 0.0 or len(set(info_meta.get("referenced_tools") or ())) > 1:
             return None
         key = self.active_spool_key()
+        plan = self.print_tool_plan(filename, meta=info_meta)
+        if plan and plan[0]["slot"] is not None:  # not the slot that is loaded now, or none after a finished print
+            key = str(plan[0]["slot"])
         sp = self.spool_info(key)
         if not sp["configured"]:
             return None

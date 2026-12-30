@@ -50,6 +50,15 @@ REBOOT_POLL = 5.0
 MAX_RETRIES = 5
 PROGRESS_STEP = 5
 DEFAULT_VERSION = "V1.3.86K"
+# The firmware copies each chunk to a RAM buffer that is only 64 bytes long; the
+# 64-byte info block (boot version at 0..15, then the app version/size/crc that
+# iap_upgrade_finish writes) follows it directly and is saved to flash 0x08007800
+# at the end. Bytes 64.. of every longer chunk therefore land in that block: with
+# 128-byte chunks the boot version became binary junk, and stock gklib then fails
+# to parse get_info ("invalid character in string literal") and never sees the ACE.
+INFO_RAM_OFFSET = 64
+INFO_SIZE = 64
+STOCK_BOOT_VERSION = "V1.0.1"
 
 
 def crc16(data: bytes) -> int:
@@ -339,6 +348,24 @@ class IAPUploader:
                 print(f"%{pct}")
                 next_pct += PROGRESS_STEP
 
+    def repair_boot_info(self, addr: int, boot_version: str):
+        """Write one extra chunk right after the image whose overflow restores the info block.
+
+        The chunk goes to erased, unused staging flash after the image (the device
+        only accepts the address that follows the last chunk); the bootloader copies
+        just ``size`` bytes, so the app image and its CRC are untouched. Its bytes
+        64..127 overwrite the info block in RAM: the boot version, then zeros (the
+        finish step fills in version, size and crc before saving the block).
+        """
+        boot = boot_version.encode("ascii")
+        if not boot or len(boot) > 15:
+            raise ValueError(f"boot version {boot_version!r} must be 1-15 ASCII characters")
+        info = boot.ljust(16, b"\x00").ljust(INFO_SIZE, b"\x00")
+        chunk = b"\xff" * INFO_RAM_OFFSET + info
+        resp = self.send_binary(addr, chunk)
+        if resp.get("code") != 0 or resp.get("msg") != "write_success":
+            raise RuntimeError(f"boot info repair chunk failed: code={resp.get('code')} msg={resp.get('msg')!r}")
+
     def upgrade_finish(self):
         resp = self._transact("iap_upgrade_finish", None, FINISH_TIMEOUT)
         if resp.get("code") != 0 or resp.get("msg") != "Upgrade_success":
@@ -397,6 +424,9 @@ def main() -> int:
     parser.add_argument("--version", help="Firmware version string (default: from image)")
     parser.add_argument("--expect-version", help="Expected version after upgrade")
     parser.add_argument("--dry-run", action="store_true", help="Print size, CRC, chunks, version without writing")
+    parser.add_argument("--boot-version", nargs="?", const=STOCK_BOOT_VERSION,
+                        help=f"Also restore the boot version in the info block (default {STOCK_BOOT_VERSION}); "
+                             "needed after uploads with 128-byte chunks so that stock gklib can read get_info")
     parser.add_argument("image", nargs="?", help="Firmware image file (IMAGE.bin)")
     args = parser.parse_args()
 
@@ -435,6 +465,9 @@ def main() -> int:
         uploader.pre_check()
         uploader.upgrade_start(size, img_crc, version)
         uploader.send_chunks(data)
+        if args.boot_version:
+            print(f"bilgi bloğu onarımı: boot_firmware = {args.boot_version}")
+            uploader.repair_boot_info(BASE_ADDR + size, args.boot_version)
         uploader.upgrade_finish()
         uploader.wait_reboot_and_verify(args.expect_version)
         print("Yükleme başarılı.")

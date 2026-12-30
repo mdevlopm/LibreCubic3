@@ -40,8 +40,10 @@ def system_page(app, arg):
         ], pad=8, gap=0),
         menu_row(app, "Güncelleme", "updates", "refresh", app.tr("Sürümler, güncellemeler")),
         menu_row(app, "Klipper'ı yeniden başlat", lambda: app.confirm(
-            app.tr("Klipper yeniden başlatılsın mı?"),
-            lambda: app.do(app.restart_klipper, app.tr("Klipper yeniden başlatıldı"))), "refresh", right=None),
+            app.tr("Süren baskı iptal olur. Klipper yeniden başlatılsın mı?") if app.printing
+            else app.tr("Klipper yeniden başlatılsın mı?"),
+            lambda: app.do(app.restart_klipper, app.tr("Klipper yeniden başlatıldı")),
+            "danger" if app.printing else "primary"), "refresh", right=None),
         menu_row(app, "Yazıcıyı yeniden başlat", app.when(not app.printing, lambda: app.confirm(
             app.tr("Yazıcı yeniden başlatılsın mı?"), lambda: app.do(app.client.machine_reboot), "danger")),
             "power", enabled=not app.printing, right=None),

@@ -206,6 +206,7 @@ class SettingsTests(UiCase):
             self.assertIn(page, screens.PAGES)
 
     def test_manual_wizards_still_start_from_their_new_home(self):
+        self.app.active_spool_key = lambda: "external"      # "Elle çıkar" is for filament without the ACE
         for path, key in ((("Ayarlar", "Kalibrasyon", "Tabla seviyele"), "level"),
                           (("Ayarlar", "Kalibrasyon", "Z-offset ölç"), "zoffset"),
                           (("Ayarlar", "Kalibrasyon", "PID ayarı"), "pid"),

@@ -8,6 +8,7 @@ from .config import (
     MAX_RETRIES,
     normalize_ace_slot_state,
 )
+from .klipper_utils import sync_gcode_position
 from .reporting import is_cancelled_response
 
 
@@ -196,6 +197,8 @@ class InstanceMotionMixin:
                 logging.warning(
                     f"ACE[{self.instance_num}]: Feed assist disable failed: {msg}"
                 )
+                if response and self._feed_assist_index == -1:
+                    self._feed_assist_index = slot_index  # refused: still running, the next stop must be sent
                 self._report_error(
                     f"ACE[{self.instance_num}]: Feed assist disable failed on slot {slot_index}: {msg}"
                 )
@@ -691,6 +694,7 @@ class InstanceMotionMixin:
         new_pos[3] += length
 
         toolhead.move(new_pos, speed)
+        sync_gcode_position(self.printer)
         if wait_for_move_end:
             toolhead.wait_moves()
 

@@ -157,6 +157,11 @@ cfg_has_leviq3_section() {
 cfg_has_homing_macro() {
     CFG="$1"
     [ -f "$CFG" ] || return 1
+    REF_CFG="$STATE_DIR/open_kobra_homing.cfg"
+    # Same as the installed copy (the usual case): skip the scan, it is slow on the printer and "start" has 3 s
+    if [ "$CFG" != "$REF_CFG" ] && [ -s "$REF_CFG" ] && [ "$(md5sum < "$CFG")" = "$(md5sum < "$REF_CFG")" ]; then
+        return 0
+    fi
     awk '
     /^[[:space:]]*[#;]/ { next }
     /^[[:space:]]*\[gcode_macro[[:space:]]+G28\][[:space:]]*(#.*|;.*)?$/ { has_g28 = 1; next }
@@ -184,14 +189,13 @@ cfg_has_homing_macro() {
         exit 0
     }
     ' "$CFG" || return 1
-    REF_CFG="$STATE_DIR/open_kobra_homing.cfg"
     if [ -s "$REF_CFG" ] && [ "$CFG" != "$REF_CFG" ]; then
         CUR_SZ=$(wc -c < "$CFG" 2>/dev/null | tr -d ' \t\r\n')
         REF_SZ=$(wc -c < "$REF_CFG" 2>/dev/null | tr -d ' \t\r\n')
         case "$CUR_SZ$REF_SZ" in
             ''|*[!0-9]*) ;;
             *)
-                if [ "$CUR_SZ" -lt "$REF_SZ" ] && head -c "$CUR_SZ" "$REF_CFG" 2>/dev/null | cmp -s - "$CFG"; then
+                if [ "$CUR_SZ" -lt "$REF_SZ" ] && [ "$(head -c "$CUR_SZ" "$REF_CFG" 2>/dev/null | md5sum)" = "$(md5sum < "$CFG")" ]; then
                     return 1
                 fi
                 ;;
@@ -382,6 +386,28 @@ ensure_cfg_restored() {
     [ -s "$DST_CFG" ] && "$CHECK_FN" "$DST_CFG"
 }
 
+# A vanilla-klipper update copies its own ACE driver over ours (Klipper then starts, but tool changes and the start
+# macro lose what they rely on). Put ours back and keep the new vanilla driver as the original for the uninstaller.
+restore_ace_driver() {
+    ACE_SRC="$STATE_DIR/ace-driver"
+    ACE_EXT="$1/klippy/extras"
+    ACE_BASE="$ROOT/useremain/bak/open-kobra-baseline/files${ACE_EXT#"$ROOT"}"
+    [ -f "$ACE_SRC/ace/commands.py" ] && [ -f "$ACE_SRC/temperature_ace.py" ] || return 0
+    grep -q ACE_TANGLE_PROTECTION "$ACE_EXT/ace/commands.py" 2>/dev/null && return 0
+    rm -rf "$ACE_EXT/ace.openkobra.new"
+    cp -PRp "$ACE_SRC/ace" "$ACE_EXT/ace.openkobra.new" 2>/dev/null && sync || return 0
+    if [ -d "$ACE_EXT/ace" ] && [ -d "$ACE_BASE/ace" ]; then
+        rm -f "$ROOT/useremain/bak/open-kobra-baseline/ace-orig.md5"
+        cp -p "$ACE_EXT/temperature_ace.py" "$ACE_BASE/temperature_ace.py" 2>/dev/null
+        mv "$ACE_BASE/ace" "$ACE_BASE/ace.old" && mv "$ACE_EXT/ace" "$ACE_BASE/ace"
+        rm -rf "$ACE_BASE/ace.old"
+    fi
+    rm -rf "$ACE_EXT/ace"
+    if mv "$ACE_EXT/ace.openkobra.new" "$ACE_EXT/ace" && atomic_copy_file "$ACE_SRC/temperature_ace.py" "$ACE_EXT/temperature_ace.py"; then
+        log_guard "UYARI: vanilla-klipper ACE surucusunu degistirmis; open-kobra surucusu geri yuklendi: $ACE_EXT/ace"
+    fi
+}
+
 guard_main() {
     if [ -n "$ROOT" ] && [ -n "${OPEN_KOBRA_GUARD_TEST_SLEEP:-}" ]; then
         if [ -n "${OPEN_KOBRA_GUARD_TRACE_FILE:-}" ]; then
@@ -415,6 +441,7 @@ guard_main() {
         if verify_leviq3_py_ok "$TARGET_PY" "$EXP_MD5"; then
             EXTRA_OK=1
         fi
+        restore_ace_driver "$VK_DIR"
     else
         log_guard "UYARI: vanilla-klipper klippy/extras bulunamadi."
     fi

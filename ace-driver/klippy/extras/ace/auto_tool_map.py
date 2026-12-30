@@ -102,12 +102,14 @@ class AutoToolMapper:
         self._checked_filename = None
         self._checked_total_duration = 0.0
         self._meta_misses = 0
+        self._next_prefetch = 0.0
 
     def reset(self):
         """Forget per-print state once a print ends or the tool map is cleared."""
         self._checked_filename = None
         self._checked_total_duration = 0.0
         self._meta_misses = 0
+        self._next_prefetch = 0.0
         with self._lock:
             self._prefetch = None
 
@@ -159,8 +161,9 @@ class AutoToolMapper:
 
     def _start_prefetch(self, filename):
         with self._lock:
-            if self._prefetch is not None and self._prefetch.filename == filename:
-                return self._prefetch
+            entry = self._prefetch
+            if entry is not None and entry.filename == filename and not (entry.done.is_set() and entry.meta is None):
+                return entry        # an empty answer is asked again: Moonraker may still be reading the file
             entry = _PrefetchEntry(filename)
             self._prefetch = entry
 
@@ -196,6 +199,10 @@ class AutoToolMapper:
             return
         if self.manager.is_ace_absent() or not self.manager.is_ace_connected():
             return
+        now = self.manager.reactor.monotonic()
+        if now < self._next_prefetch:
+            return      # a file without an answer is asked for again, but not on every tick
+        self._next_prefetch = now + 10.0
         self._start_prefetch(filename)
 
     def _await_metadata(self, filename):
@@ -299,6 +306,8 @@ class AutoToolMapper:
             # Moonraker may still be parsing a just-uploaded file: let the next T try
             # again (at most 3 times, each wait is capped at 2 s)
             self._meta_misses += 1
+            with self._lock:
+                self._prefetch = None       # ask again, do not remember the empty answer
             if self._meta_misses < 3:
                 self._checked_filename = None
             return None

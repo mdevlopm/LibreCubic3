@@ -10,12 +10,23 @@ import collections
 import json
 import os
 import random
+import subprocess
 import sys
 import tempfile
 import unittest
 from unittest import mock
 
 import leviq3
+
+
+def refs(*parts):
+    """A path under refs/, which lies only in the main checkout and not in a git worktree."""
+    top = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    if not os.path.isdir(os.path.join(top, 'refs')):
+        git = subprocess.run(['git', '-C', top, 'rev-parse', '--path-format=absolute', '--git-common-dir'],
+                             capture_output=True, text=True)
+        top = os.path.dirname(git.stdout.strip()) if git.returncode == 0 else top
+    return os.path.join(top, 'refs', *parts)
 
 PRESS = 0.20  # mm the nozzle is pressed into the bed when homing triggers
 COUNTS_PER_MM = 100000.
@@ -477,6 +488,13 @@ class LeviQ3Tests(unittest.TestCase):
         self.assertAlmostEqual(restarted.objects['toolhead'].kin.rails[2].position_endstop,
                                measured, places=4)
 
+    def test_state_file_of_another_shape_does_not_stop_the_start(self):
+        for text in ('[1, 2]', '"x"', '3', 'null', '{"z_offset": -0.2, "config_z_offset": "abc"}',
+                     '{"z_offset": -0.2, "offered_z_offset": [1]}'):
+            with open(self.state_file, "w") as f:
+                f.write(text)
+            self.assertAlmostEqual(self.printer().z_offset(), -0.1, msg=text)
+
     def test_is_save_zero_does_not_write(self):
         printer = self.printer()
         printer.run("LEVIQ_AUTO_ZOFFSET IS_SAVE=0")
@@ -525,6 +543,18 @@ class LeviQ3Tests(unittest.TestCase):
         self.assertTrue(any("timeout" in r for r in gcmd.responses))
         self.assertAlmostEqual(printer.leviq.temp_comp, before_comp, places=6)
         self.assertAlmostEqual(printer.z_offset(), before_offset, places=6)
+
+    def test_strict_reports_a_failed_measurement(self):
+        # the screen's wizard: without the error it showed "new z-offset saved"
+        printer = self.printer()
+        printer.run("LEVIQ_AUTO_ZOFFSET FORCE=1 STRICT=1")
+        before = printer.z_offset()
+        printer.objects['cs1237'].silent = True
+        printer.run("LEVIQ_AUTO_ZOFFSET FORCE=1")
+        with self.assertRaises(Exception) as ctx:
+            printer.run("LEVIQ_AUTO_ZOFFSET FORCE=1 STRICT=1")
+        self.assertIn("not measured", str(ctx.exception))
+        self.assertAlmostEqual(printer.z_offset(), before, places=6)
 
     def test_failed_auto_zoffset_does_not_double_compensate(self):
         printer = self.printer()
@@ -1184,8 +1214,7 @@ class RealKlipperRegistrationTests(unittest.TestCase):
         self.addCleanup(_cleanup)
 
     def test_guarded_commands_keep_params_help_and_when_not_ready(self):
-        repo_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        self._use_klippy_dir(os.path.join(repo_dir, 'refs', 'klipper', 'klippy'))
+        self._use_klippy_dir(refs('klipper', 'klippy'))
         import gcode
 
         handlers = {}
@@ -1237,8 +1266,7 @@ class RealKlipperRegistrationTests(unittest.TestCase):
         self.assertEqual(seen, [3, 200., 0.])
 
     def test_loads_cfg_with_real_klipper_configfile_and_gcode(self):
-        repo_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        klippy_dir = os.path.join(repo_dir, 'refs', 'klipper', 'klippy')
+        klippy_dir = refs('klipper', 'klippy')
         self._use_klippy_dir(klippy_dir)
 
         import configfile
@@ -1326,8 +1354,7 @@ class RealKlipperRegistrationTests(unittest.TestCase):
         # The mesh LEVIQ_PROBE keeps must equal what Klipper's own
         # BED_MESH_PROFILE / SAVE_CONFIG path stores, with the real ZMesh and
         # ProfileManager of the vanilla-klipper bed_mesh
-        repo_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        self._use_klippy_dir(os.path.join(repo_dir, 'refs', 'vanilla-klipper-app', 'klippy'))
+        self._use_klippy_dir(refs('vanilla-klipper-app', 'klippy'))
         from extras import bed_mesh as real
 
         matrix = [[0.0123456, -0.02, 0.03], [0.0, -0.0000001, 0.021], [-0.02, 0.01, 0.04]]
@@ -1430,8 +1457,7 @@ class RealKlipperRegistrationTests(unittest.TestCase):
                          shim.get_mesh().get_probed_matrix())
 
     def test_loads_real_cs1237_and_probe_ks1_with_fake_mcu(self):
-        repo_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        klippy_dir = os.path.join(repo_dir, 'refs', 'vanilla-klipper-app', 'klippy')
+        klippy_dir = refs('vanilla-klipper-app', 'klippy')
         self._use_klippy_dir(klippy_dir)
 
         import configfile
@@ -1685,8 +1711,7 @@ class RealKlipperRegistrationTests(unittest.TestCase):
             self.assertIn((0, 1), list(zip(elog, elog[1:])))
 
     def test_cold_retract_with_real_extruder_and_heater(self):
-        repo_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        klippy_dir = os.path.join(repo_dir, 'refs', 'vanilla-klipper-app', 'klippy')
+        klippy_dir = refs('vanilla-klipper-app', 'klippy')
         self._use_klippy_dir(klippy_dir)
 
         import configfile

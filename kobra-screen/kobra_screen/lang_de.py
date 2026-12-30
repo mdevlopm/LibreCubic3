@@ -330,6 +330,7 @@ STRINGS = {
     "Otomatik Z-offset": "Auto Z-Versatz",
     "Klipper'ı yeniden başlat": "Klipper neu starten",
     "Klipper yeniden başlatılsın mı?": "Klipper neu starten?",
+    "Süren baskı iptal olur. Klipper yeniden başlatılsın mı?": "Der laufende Druck geht verloren. Klipper neu starten?",
     "Yazıcıyı yeniden başlat": "Drucker neu starten",
     "Yazıcı yeniden başlatılsın mı?": "Drucker neu starten?",
     "Ekranı kalibre et": "Touch kalibrieren",
@@ -435,6 +436,7 @@ STRINGS = {
     "Z ölçümü": "Z-Probe",
     "Baskı iptal ediliyor": "Druck wird abgebrochen",
     "Bekle": "Warten",
+    "Klipper meşgul. Süren adım bitince duraklayacak.": "Klipper ist beschäftigt. Pausiert, sobald der laufende Schritt fertig ist.",
     "Klipper meşgul, iptal hemen çalışmadı.\n\nAcil durdurma yapılsın mı? Yazıcı hemen durur, ısıtıcılar kapanır.": (
         "Klipper ist beschäftigt, der Abbruch lief noch nicht.\n\n"
         "Not-Aus auslösen? Der Drucker stoppt sofort, die Heizungen schalten ab."
@@ -811,6 +813,10 @@ STRINGS = {
     # Tur 3: horizontal buttons, summary/detail split, ACE connection state
     "Sıcaklık grafiği": "Temperaturverlauf",
     "Klipper hazır değil": "Klipper nicht bereit",
+    "Baskı sürüyor. Sıcaklık değişirse baskı bozulabilir. Devam edilsin mi?":
+        "Ein Druck läuft. Eine andere Temperatur kann ihn verderben. Fortfahren?",
+    "Nozulda ACE filamenti var. Yuva sayfasındaki \"Geri çek\" ile çıkar.":
+        "ACE-Filament ist geladen. \"Entladen\" auf der Slot-Seite benutzen.",
     "bulunamadı": "nicht gefunden",
     "Kurutuyor · %s°": "Trocknet · %s°",
     "Kalan: %.0fg": "Rest: %.0fg",

@@ -196,6 +196,8 @@ def safe_gcode_command(func):
         try:
             return func(gcmd)
         except gcmd.error as e:
+            if getattr(e, "ace_resume_abort", False):
+                raise  # RESUME must stop here: going on would print without filament
             # A normal command/parameter error: one "!!" line, no traceback and
             # no full-screen "ACE Error" modal (reserved for internal errors).
             name = func.__name__
@@ -989,6 +991,10 @@ def cmd_ACE_ENABLE_FEED_ASSIST(gcmd):
         raise gcmd.error(f"Invalid slot {slot}")
 
     require_connected(gcmd, ace)
+    loaded = ace.state.get("ace_current_index", -1)
+    if loaded >= 0 and loaded != ace.tool_offset + slot and ace._is_printing_or_paused():
+        # The slots share one tube: a second filament would be pushed into the one that is printing
+        raise gcmd.error(f"Feed assist refused: T{loaded} is loaded and a print is active")
     ace._enable_feed_assist(slot)
     gcmd.respond_info(f"Feed assist enabled for slot {slot}")
 
@@ -1511,6 +1517,15 @@ def cmd_ACE_SMART_LOAD(gcmd):
         emit_error(gcmd, f"ACE: Smart load error: {e}")
 
 
+def restart_nozzle_standby_timer(printer):
+    """Paused print: let the nozzle cool to standby after nozzle_timeout_seconds, as PAUSE does."""
+    pause_macro = printer.lookup_object("gcode_macro PAUSE", None)
+    timeout = int(float(getattr(pause_macro, "variables", {}).get("nozzle_timeout_seconds", 0) or 0))
+    if timeout > 0 and printer.lookup_object("delayed_gcode PAUSE_NOZZLE_TIMEOUT", None) is not None:
+        printer.lookup_object("gcode").run_script_from_command(
+            f"UPDATE_DELAYED_GCODE ID=PAUSE_NOZZLE_TIMEOUT DURATION={timeout}")
+
+
 def cmd_ACE_CHANGE_TOOL(manager, gcmd, tool_index):
     """Handle tool change command."""
     if not manager.get_ace_global_enabled():
@@ -1527,6 +1542,12 @@ def cmd_ACE_CHANGE_TOOL(manager, gcmd, tool_index):
     requested_tool = tool_index  # the file's tool: Retry must go through the tool map again
     # RAW=1: tool_index is already a physical ACE tool (RESUME, runout retry) - no tool map
     raw = gcmd.get_int("RAW", 0) if hasattr(gcmd, "get_int") else 0
+    # RESUME=1: the RESUME macro only knows the tool that is in the path. After a change that failed
+    # while unloading, that is still the old one: the print would go on with the wrong filament.
+    awaited = getattr(manager, "_awaited_tool", -1)
+    if raw and awaited >= 0 and awaited != tool_index and gcmd.get_int("RESUME", 0):
+        gcmd.respond_info(f"ACE: The print is waiting for T{awaited}, not T{tool_index} - changing to T{awaited}")
+        tool_index = requested_tool = awaited
     if tool_index >= 0 and not raw:
         if hasattr(manager, "ensure_auto_tool_map"):
             manager.ensure_auto_tool_map(gcmd)
@@ -1588,6 +1609,7 @@ def cmd_ACE_CHANGE_TOOL(manager, gcmd, tool_index):
             gcode.respond_info(f"ACE: Warning - could not verify homing: {e}")
 
         status = manager.perform_tool_change(current_tool, tool_index)
+        manager._awaited_tool = -1
         printer.lookup_object("gcode").respond_info(f"ACE: perform_tool_change result status: {status}")
         # PAUSE sets a 12 h idle timeout; a Retry while paused must not drop it back to 10 min
         is_paused = False
@@ -1600,6 +1622,10 @@ def cmd_ACE_CHANGE_TOOL(manager, gcmd, tool_index):
             is_paused = False
         if not is_paused:
             printer.lookup_object("gcode").run_script_from_command("SET_IDLE_TIMEOUT")
+        elif not (raw and gcmd.get_int("RESUME", 0)):
+            # "Retry" heated the nozzle again and the print stays paused until RESUME:
+            # without the timer it would stay hot for the 12 h of the pause
+            restart_nozzle_standby_timer(printer)
         printer.lookup_object("gcode").respond_info(status)
 
     except Exception as e:
@@ -1744,16 +1770,17 @@ def cmd_ACE_CHANGE_TOOL(manager, gcmd, tool_index):
         # slot_index = get_local_slot(tool_index, instance_num)
 
         if is_printing and not is_startup:
+            if valid_target and not was_paused:
+                manager._awaited_tool = tool_index
             # ERR-09 / C-21: Restore saved Z-hop (purge_state) and fan state before PAUSE
             try:
-                if hasattr(manager, "restore_pre_toolchange_state"):
-                    manager.restore_pre_toolchange_state()
-                else:
-                    restore_pre_toolchange_state(manager, gcode=gcode, printer=printer)
+                manager.restore_pre_toolchange_state()
             except Exception as restore_err:
                 logging.exception("ACE: Failed to restore pre-toolchange state: %s", restore_err)
 
             gcode.run_script_from_command('PAUSE')
+            if not was_paused:
+                manager.set_pause_position()
 
             try:
                 gcode.run_script_from_command(
@@ -1810,13 +1837,7 @@ def cmd_ACE_CHANGE_TOOL(manager, gcmd, tool_index):
                 # and the nozzle standby timer, as PAUSE set them.
                 try:
                     gcode.run_script_from_command("SET_IDLE_TIMEOUT TIMEOUT=43200")
-                    pause_macro = printer.lookup_object("gcode_macro PAUSE", None)
-                    nozzle_timeout = int(float(
-                        getattr(pause_macro, "variables", {}).get("nozzle_timeout_seconds", 0) or 0))
-                    if nozzle_timeout > 0:
-                        # raises (caught below) when the printer has no such delayed_gcode
-                        gcode.run_script_from_command(
-                            f"UPDATE_DELAYED_GCODE ID=PAUSE_NOZZLE_TIMEOUT DURATION={nozzle_timeout}")
+                    restart_nozzle_standby_timer(printer)
                 except Exception as keep_err:
                     logging.warning("ACE: could not restore the pause timeouts: %s", keep_err)
                 # Fail the command so RESUME stops here instead of running
@@ -1864,53 +1885,7 @@ def restore_pre_toolchange_state(state_or_manager=None, gcode=None, printer=None
             toolhead.set_extruder_allowed(state_or_manager['toolhead_extrusion_allowed'])
         return True
 
-    manager = state_or_manager
-    if manager is not None and hasattr(manager, "restore_pre_toolchange_state"):
-        return manager.restore_pre_toolchange_state()
-    if manager is not None and not getattr(manager, "_pre_toolchange_done", False):
-        return False
-
-    if printer is None:
-        try:
-            printer = get_printer()
-        except Exception:
-            printer = getattr(manager, 'printer', None)
-
-    if gcode is None and printer is not None:
-        gcode = printer.lookup_object('gcode', None)
-
-    # 1. Restore fan speed
-    ace_state = printer.lookup_object('gcode_macro _ACE_STATE', None) if printer else None
-    saved_fan_pwm = None
-    if ace_state and hasattr(ace_state, 'variables'):
-        saved_fan_pwm = ace_state.variables.get('pre_toolchange_fan', None)
-    if saved_fan_pwm is None and manager is not None:
-        saved_fan_pwm = getattr(manager, '_pre_toolchange_fan_pwm', None)
-
-    if saved_fan_pwm is not None and gcode is not None:
-        gcode.run_script_from_command(f"M106 S{int(saved_fan_pwm)}")
-        fan = printer.lookup_object('fan', None) if printer else None
-        if fan is not None and hasattr(fan, 'set_speed'):
-            try:
-                fan.set_speed(float(saved_fan_pwm) / 255.0)
-            except Exception:
-                pass
-
-    # 2. Restore purge_state (Z-hop and modal state)
-    if gcode is not None:
-        gcode.run_script_from_command("RESTORE_GCODE_STATE NAME=purge_state MOVE=0")
-
-    # 3. Restore last_position in gcode_move so PAUSE_STATE saves pre-toolchange position
-    if printer is not None:
-        gcode_move = printer.lookup_object('gcode_move', None)
-        if gcode_move is not None:
-            saved_states = getattr(gcode_move, 'saved_states', {})
-            if 'purge_state' in saved_states:
-                saved_pos = saved_states['purge_state'].get('last_position')
-                if saved_pos and hasattr(gcode_move, 'last_position'):
-                    gcode_move.last_position[:len(saved_pos)] = list(saved_pos)
-
-    return True
+    return state_or_manager.restore_pre_toolchange_state()
 
 
 _restore_toolchange_state = restore_pre_toolchange_state
@@ -2388,7 +2363,9 @@ def cmd_ACE_FULL_UNLOAD(gcmd):
         success = manager.full_unload_slot(tool)
 
         if success:
-            manager.state.set_and_save("ace_current_index", -1)
+            # Another slot than the loaded one: the filament in the nozzle stays known
+            if tool == manager.state.get("ace_current_index", -1):
+                manager.state.set_and_save("ace_current_index", -1)
             gcmd.respond_info(f"ACE: Tool {tool} fully unloaded")
         else:
             emit_error(gcmd, f"ACE: Tool {tool} full unload failed or incomplete")

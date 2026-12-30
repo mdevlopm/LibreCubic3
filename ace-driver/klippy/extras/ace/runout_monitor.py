@@ -197,6 +197,8 @@ class RunoutMonitor:
 
         if old_print_state != raw_print_state:
             self.gcode.respond_info(f"ACE: Print state changed: {old_print_state} → {raw_print_state}")
+            if raw_print_state not in ("printing", "paused"):
+                self.manager._awaited_tool = -1
 
         # Detect print start and force initialize
         print_just_started = (
@@ -209,8 +211,13 @@ class RunoutMonitor:
         if print_just_started:
             self.gcode.respond_info("ACE: Print started - initializing runout detection")
 
-            # Force initialize baseline
-            self.prev_toolhead_sensor_state = current_sensor_state
+            # Force initialize baseline. A print that goes on after a pause with a loaded tool needs
+            # filament: an empty sensor is a runout there (a new print loads its filament first)
+            # - except a drawing with a pen, which runs without filament.
+            plot = self.printer.lookup_object("gcode_macro _OK_PLOT", None)
+            resumed = (old_print_state == "paused" and self.manager.state.get("ace_filament_pos") == "nozzle"
+                       and not int(getattr(plot, "variables", {}).get("active", 0) or 0))
+            self.prev_toolhead_sensor_state = current_sensor_state or resumed
 
             # Enable detection immediately if sensor shows filament
             if current_sensor_state:
@@ -333,9 +340,9 @@ class RunoutMonitor:
 
             # Enhanced baseline initialization
             if self.prev_toolhead_sensor_state is None:
+                filament_pos = self.manager.state.get("ace_filament_pos", "bowden")
                 self.prev_toolhead_sensor_state = current_sensor_state
                 self._runout_false_count = 0
-                filament_pos = self.manager.state.get("ace_filament_pos", "bowden")
 
                 self.gcode.respond_info(
                     f"ACE: Monitoring baseline established. "
@@ -711,22 +718,24 @@ class RunoutMonitor:
                 f"ACE: Endless spool match found: T{tool_index} → T{next_tool}"
             )
 
-            # The user may have cancelled the print meanwhile: never swap and resume then
-            print_stats = self.manager.printer.lookup_object("print_stats", None)
-            if print_stats is not None:
-                state = print_stats.get_status(self.manager.reactor.monotonic()).get("state")
-                if state not in ("printing", "paused"):
-                    self.gcode.respond_info(
-                        f"ACE: Print is '{state}' - skipping endless spool swap"
-                    )
-                    return
-
             # Close prompt before auto-swap (since we're handling it automatically)
             self._run_gcode(
                 'RESPOND TYPE=command MSG="action:prompt_end"'
             )
 
-            self.endless_spool.execute_swap(tool_index, next_tool)
+            # The swap holds the G-code lock like any T<n>: a Resume or Cancel pressed meanwhile
+            # waits behind it instead of running in the middle of the unload/load.
+            with self.gcode.get_mutex():
+                # The user may have cancelled or resumed the print meanwhile, or PAUSE may have failed
+                now = self.manager.reactor.monotonic()
+                state = self.manager.printer.lookup_object("print_stats").get_status(now).get("state")
+                paused = self.manager.printer.lookup_object("pause_resume").get_status(now).get("is_paused")
+                if state not in ("printing", "paused") or not paused:
+                    self.gcode.respond_info(
+                        f"ACE: Print is '{state}' (paused: {bool(paused)}) - skipping endless spool swap"
+                    )
+                    return
+                self.endless_spool.execute_swap(tool_index, next_tool)
 
         except Exception as e:
             emit_error(self.gcode, f"ACE: Runout handling error: {e}")

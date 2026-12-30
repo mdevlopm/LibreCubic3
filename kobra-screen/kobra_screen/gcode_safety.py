@@ -51,7 +51,7 @@ class _AppGcodeMixin:
                                 return True
                         except ValueError:
                             pass
-            elif cmd in HEATING_COMMANDS:
+            elif cmd in HEATING_COMMANDS or re.match(r"T\d+$", cmd):
                 return True
         return False
 
@@ -286,6 +286,10 @@ class _AppGcodeMixin:
 
     def _launch_print(self, path, bed_mesh, home_z, plan):
         """Unified print-start sequence shared by internal and USB print flows."""
+        known = self.meta.get(path)
+        fresh = self.recheck_metadata(path)
+        if plan is not None and fresh is not known:  # uploaded again since the page was shown
+            plan = self.print_tool_plan(path, meta=fresh)
         if plan is None and self.ace_connected:
             try:
                 plan = self.print_tool_plan(path, meta=self.client.metadata(path) or {})
@@ -469,6 +473,14 @@ class _AppGcodeMixin:
             holder["dialog"] = self.modal
         return True
 
+    def heat_change_in_print(self, change, action):
+        """Switching a heater off or taking a preset: one wrong tap must not cool a running print."""
+        if self.printing and change:
+            self.confirm(self.tr("Baskı sürüyor. Sıcaklık değişirse baskı bozulabilir. Devam edilsin mi?"),
+                         action, "danger")
+        else:
+            action()
+
     BED_MESH_REMEASURE_MINUTES = 8  # VARSAYIM: LeviQ duration was not measured on the printer yet
 
     def request_bed_remeasure(self):
@@ -512,7 +524,13 @@ class _AppGcodeMixin:
         self.do(self.client.print_cancel, self.tr("Baskı iptal ediliyor"), on_error=on_error, urgent=True)
 
     def pause_print(self):
-        self.do(self.client.print_pause, urgent=True)
+        def on_error(msg):
+            # behind the start macro or a tool change: PAUSE runs when that is done
+            if "timed out" in msg.lower() or "zaman aşımı" in msg.lower():
+                self.notify(self.tr("Klipper meşgul. Süren adım bitince duraklayacak."), 8, "warn")
+            else:
+                self.notify(self.tr_error(msg))
+        self.do(self.client.print_pause, on_error=on_error, urgent=True)
 
     def request_emergency_stop(self):
         with self._lock:

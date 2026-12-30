@@ -74,6 +74,7 @@ class _AppSystemMixin:
             self._pending_rollback_prev = None
             if prev_content is not None:
                 self._limits_rollback = (prev_content, time.monotonic() + self.rollback_timeout)
+                self._limits_restart_seen = False
         self.client.firmware_restart()
         with self._lock:
             self.state.settings = {}

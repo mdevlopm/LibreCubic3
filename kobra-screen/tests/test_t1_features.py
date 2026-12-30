@@ -608,8 +608,8 @@ class UsbDetectionAndTransferTests(unittest.TestCase):
 
     def test_usb_direct_print_runs_low_filament_warning_after_upload(self):
         self._write_usb("heavy_part.gcode", b"G28\n")
-        # Configure active spool (slot 1) with very low remaining filament (5 g); FakePrinter metadata uses 14200 mm (~42 g)
-        self.app.set_spool_amount("1", 5.0)
+        # The red PLA file goes to slot 3, which has very little filament left (5 g); FakePrinter metadata uses 14200 mm (~42 g)
+        self.app.set_spool_amount("2", 5.0)
         self.app.open("files")
         self.press("USB")
         self.press("heavy_part.gcode")

@@ -289,7 +289,7 @@ class AceLink:
         for port in ports:
             try:
                 fd = _open_serial(port)
-            except OSError as exc:
+            except (OSError, termios.error) as exc:
                 last_error = f"{port} açılamadı: {exc}"
                 continue
             with self._io_lock:
@@ -297,7 +297,7 @@ class AceLink:
                 self._parser = FrameParser()
                 try:
                     info = self._transact("get_info", None).get("result")
-                except (OSError, AceError) as exc:
+                except (OSError, termios.error, AceError) as exc:
                     self._drop(f"{port}: ACE yanıt vermedi ({exc})")
                     last_error = f"{port}: ACE yanıt vermedi ({exc})"
                     continue

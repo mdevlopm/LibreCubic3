@@ -25,6 +25,7 @@ VK_SHA256=64171e66c2972b1dcc2394591799163ed286e27aa0382cdcd83e4d6c282c6eb5
 VK_URL=https://github.com/Kobra-S1/vanilla-klipper-swu/raw/main/releases/2026-06-01/app-vanilla-klipper-k2p-k3.swu
 
 DIST_DIR="${OPEN_KOBRA_DIST_DIR:-$PROJECT_ROOT/dist}"
+case "$DIST_DIR" in /*) ;; *) DIST_DIR="$PWD/$DIST_DIR" ;; esac
 INSTALL_SWU="$DIST_DIR/install/aGVscF9zb3Nf/update.swu"
 BUNDLE_SWU="$DIST_DIR/bundle/aGVscF9zb3Nf/update.swu"
 

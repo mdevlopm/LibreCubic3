@@ -151,6 +151,7 @@ class _AppPollingMixin:
         need_totals = False
         need_plot_sync = False
         need_plot_save = False
+        new_job = False
         with self._refresh_lock:
             with self._lock:
                 need_settings = not bool(self.state.settings)
@@ -190,7 +191,10 @@ class _AppPollingMixin:
                             self.state.macros = new_macros
                         if new_status is not None:
                             self.state.status = new_status
-                        self._limits_rollback = None
+                        # Klipper still answers "ready" for a moment after the restart request: that says nothing yet
+                        if self._limits_restart_seen or (self._limits_rollback is not None
+                                                         and time.monotonic() >= self._limits_rollback[1]):
+                            self._limits_rollback = None
                         need_plot_save = self._plot_adopt_pen_locked(new_status, pen_gen)
                         job_state = ((new_status or {}).get("print_stats") or {}).get("state")
                         if (not self._plot_synced and (self.plot_active or self.plot_pen_fitted)
@@ -201,6 +205,7 @@ class _AppPollingMixin:
                         self.state.settings = {}
                         self.state.macros = frozenset()
                         self._plot_synced = False
+                        self._limits_restart_seen = True
                         if self._limits_rollback is not None and not self._rolling_back:
                             prev_content, deadline = self._limits_rollback
                             if klippy == "error" or time.monotonic() >= deadline:
@@ -274,6 +279,7 @@ class _AppPollingMixin:
                             events_to_log.append((cur_perr or "Baskı hatası", "error", "print"))
                             if beep_to_play is None:
                                 beep_to_play = "error"
+                        new_job = cur_pstate == "printing" and prev_pstate not in ("printing", "paused")
                         self._prev_print_state = cur_pstate
                         self._prev_print_error = cur_perr
                         if not self.history_totals or (self._clock() - self._last_totals_poll >= 60.0):
@@ -343,6 +349,7 @@ class _AppPollingMixin:
                     and filename not in self._meta_inflight
                     and self._clock() - self._meta_failed.get(filename, -1e9) >= META_RETRY_SEC
                 )
+                recheck_meta = new_job and filename in self.meta
 
         if self._secondary_lock.acquire(blocking=False):
             try:
@@ -354,6 +361,8 @@ class _AppPollingMixin:
                     self.refresh_maintenance_totals()
                 if should_load_meta:
                     self.load_metadata(filename)
+                elif recheck_meta:
+                    self.recheck_metadata(filename)
                 if try_sysinfo:
                     self.refresh_sysinfo()
             finally:
@@ -395,9 +404,10 @@ class _AppPollingMixin:
         self._last_temp_store_poll = self._clock()
         try:
             store = self.client.temperature_store(include_monitors=False)
-        except MoonrakerError:
-            with self._lock:
-                self._temp_store_supported = False
+        except MoonrakerError as exc:
+            if "ulaşılamıyor" not in str(exc):  # no answer once says nothing about the feature: ask again later
+                with self._lock:
+                    self._temp_store_supported = False
             return
         if not isinstance(store, dict):
             return
@@ -459,6 +469,13 @@ class _AppPollingMixin:
         if not self._cal_recovery_checked and self.state.status:
             self._cal_recovery_checked = True
             self.cal_recover(entries)
+        stamps = [float(e.get("time") or 0.0) for e in entries if isinstance(e, dict)]
+        if (stamps and 0.0 < max(stamps) < self._gcode_watermark - 1.0
+                and self._wall_clock() < self._gcode_watermark - 1.0):
+            # Even the newest console line is older than the last one seen: the printer's clock went back
+            # (no network time after a power cut). Without this no error would be shown until it catches up.
+            with self._lock:
+                self._gcode_watermark = 0.0
         new_errs = []
         new_infos = []
         new_auto_maps = []
@@ -588,11 +605,17 @@ class _AppPollingMixin:
                             self.modal = None
                             self.dirty = True
                         self.prompt_dialog.reset()
+                if self.modal is None and self.prompt_dialog.visible and not self.prompt_dialog.dismissed:
+                    # it came while a keypad or a question was open: show it now
+                    self.modal = self.prompt_dialog
+                    self.dirty = True
         for clean, ts in new_errs:
             src = "ace" if clean.startswith("ACE[") else "gcode"
-            self.log_event(clean, severity="error", source=src, ts=ts)
+            self.log_event(clean, severity="error", source=src, ts=ts, persist=False)
         for clean, ts in new_infos:
-            self.log_event(clean, severity=self._ace_info_severity(clean), source="ace", ts=ts)
+            self.log_event(clean, severity=self._ace_info_severity(clean), source="ace", ts=ts, persist=False)
+        if new_errs or new_infos:
+            self._persist_event_log()  # once: every write ends in a sync of the whole flash
         for spool_key, used_mm in toolchange_deductions:
             self._deduct_filament_usage(spool_key, used_mm)
         if resolved is not None:
@@ -627,10 +650,14 @@ class _AppPollingMixin:
             if png_thumbs:
                 best = min(png_thumbs, key=lambda t: abs(t.get("width", 0) - THUMBNAIL_SIZE))
                 folder = os.path.dirname(filename)
-                data = self.client.download(os.path.join(folder, best["relative_path"]))
+                try:
+                    data = self.client.download(os.path.join(folder, best["relative_path"]))
+                except (MoonrakerError, OSError):
+                    data = None         # time, filament and colours are still worth keeping
                 if isinstance(data, (bytes, bytearray)) and bytes(data[:8]) == PNG_SIGNATURE:
                     os.makedirs(self.cache_dir, exist_ok=True)
-                    path = os.path.join(self.cache_dir, "thumb-%08x.png" % zlib.crc32(filename.encode("utf-8")))
+                    stamp = "|%s" % meta["modified"] if meta.get("modified") else ""  # LVGL keeps pictures by path
+                    path = os.path.join(self.cache_dir, "thumb-%08x.png" % zlib.crc32((filename + stamp).encode("utf-8")))
                     with open(path, "wb") as f:
                         f.write(data)
                     meta["thumbnail"] = path
@@ -649,6 +676,23 @@ class _AppPollingMixin:
                     # no empty placeholder: opening the file page retries; the poll waits before trying again
                     self._meta_failed[filename] = self._clock()
                 self.dirty = True
+
+    def recheck_metadata(self, filename):
+        """The known metadata, read again first when the file was uploaded again under the same name since: the old
+        tools, colours and times would send a wrong slot map."""
+        with self._lock:
+            known = self.meta.get(filename)
+        if not known:
+            return known
+        try:
+            now = self.client.metadata(filename) or {}
+        except MoonrakerError:
+            return known
+        if all(now.get(key) == known.get(key) for key in ("modified", "size")):
+            return known
+        self.load_metadata(filename)
+        with self._lock:
+            return self.meta.get(filename)
 
     def _prune_cache(self, keep_filename=""):
         """Keep /tmp thumbnail cache and metadata dictionary bounded in RAM."""

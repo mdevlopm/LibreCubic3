@@ -5,8 +5,8 @@ Pre-toolchange state restoration (Z-hop and fan speed) on toolchange failure.
 Verifies:
 1. When a toolchange fails during active printing, RESTORE_GCODE_STATE NAME=purge_state MOVE=0
    and fan speed restoration (M106 S{saved_fan_pwm}) are executed BEFORE PAUSE is triggered.
-2. The pre-toolchange last_position in gcode_move is restored from purge_state so that
-   PAUSE_STATE does not capture a corrupted Z-hop or throw position.
+2. RESUME goes back to the position before the toolchange (PAUSE_STATE is corrected after PAUSE),
+   while gcode_move keeps the real position over the chute during PAUSE.
 3. Idle and startup toolchange failures do not execute print PAUSE or corrupt recovery state.
 4. Standalone state restoration helper function correctly restores fan and axis positions.
 """
@@ -62,6 +62,15 @@ class ToolchangeRecoveryTests(unittest.TestCase):
         self.reactor = self.printer.reactor
         self.ace = self.manager.instances[0]
         self.ser = open_fake_port(self.ace.serial_mgr)
+        self.printer.add_object('gcode_macro RESUME', FakeMacroState({'pause_x': -1000, 'pause_y': -1000}))
+        run = self.gcode._run
+
+        def klipper_run(method, script):        # pause_resume.py: PAUSE saves the position gcode_move believes in
+            gm = self.printer.lookup_object('gcode_move', None)
+            if script == "PAUSE" and gm is not None:
+                gm.saved_states['PAUSE_STATE'] = {'last_position': list(gm.last_position)}
+            run(method, script)
+        self.gcode._run = klipper_run
 
     def test_state_restored_before_pause_on_toolchange_failure(self):
         # Setup pre-toolchange conditions:
@@ -113,8 +122,12 @@ class ToolchangeRecoveryTests(unittest.TestCase):
         self.assertLess(fan_restore_idx, pause_idx, "Fan restoration must occur before PAUSE")
         self.assertLess(purge_restore_idx, pause_idx, "purge_state restoration must occur before PAUSE")
 
-        # Verify gcode_move last_position was restored from purge_state
-        self.assertEqual(gcode_move.last_position[:3], initial_print_pos[:3])
+        # gcode_move keeps the real position (a wrong one makes the PAUSE retract drive down to the part),
+        # RESUME gets the print position
+        self.assertEqual(gcode_move.last_position, hopped_throw_pos)
+        self.assertEqual(gcode_move.saved_states['PAUSE_STATE']['last_position'], initial_print_pos)
+        self.assertIn("SET_GCODE_VARIABLE MACRO=RESUME VARIABLE=pause_x VALUE=100.000", scripts)
+        self.assertIn("SET_GCODE_VARIABLE MACRO=RESUME VARIABLE=pause_y VALUE=100.000", scripts)
 
         # Verify fan speed object was updated
         self.assertAlmostEqual(fan.speed, 180 / 255.0, places=2)
@@ -148,7 +161,7 @@ class ToolchangeRecoveryTests(unittest.TestCase):
         self.assertIn("M106 S200", scripts)
         self.assertIn("RESTORE_GCODE_STATE NAME=purge_state MOVE=0", scripts)
         self.assertIn("PAUSE", scripts)
-        self.assertEqual(gcode_move.last_position[:3], [50.0, 50.0, 6.0])
+        self.assertEqual(gcode_move.saved_states['PAUSE_STATE']['last_position'][:3], [50.0, 50.0, 6.0])
 
     def test_idle_failure_does_not_pause_print(self):
         # When not printing (standby), failure does not execute PAUSE

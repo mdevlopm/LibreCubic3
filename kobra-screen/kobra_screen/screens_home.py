@@ -257,7 +257,8 @@ def heater_card(app, title, name, icon, compact=False):
                 initial=target)),
                 "active" if target else "normal", icon="lock" if locked else "edit", weight=1.24),
             Button("+5°C", app.when(ok and not locked, lambda: set_temp(app, name, target + 5)), weight=0.88),
-            Button(app.tr("Kapat"), app.when(ok, lambda: set_temp(app, name, 0)), weight=0.95),
+            Button(app.tr("Kapat"), app.when(ok, lambda: app.heat_change_in_print(
+                target > 0, lambda: set_temp(app, name, 0))), weight=0.95),
         ]),
     ], pad=5, gap=4)
 
@@ -269,8 +270,8 @@ def control_heat(app):
     ext_g = round(app.get("extruder", "target"))
     bed_g = round(app.get("heater_bed", "target"))
     preset_btns = [
-        Button(name, app.when(ok and not locked, lambda n=nozzle, b=bed: app.request_heat(
-            {"extruder": n, "heater_bed": b})),
+        Button(name, app.when(ok and not locked, lambda n=nozzle, b=bed: app.heat_change_in_print(
+            (ext_g, bed_g) != (n, b), lambda: app.request_heat({"extruder": n, "heater_bed": b}))),
                "active" if (ext_g == nozzle and bed_g == bed) else "normal")
         for name, nozzle, bed in PRESETS
     ]
@@ -287,7 +288,8 @@ def control_heat(app):
             Row(44, preset_btns),
         ], pad=6, gap=4),
         Row(44, [
-            Button(app.tr("Hepsini kapat"), app.when(ok, lambda: app.gcode("TURN_OFF_HEATERS")), "outline_danger",
+            Button(app.tr("Hepsini kapat"), app.when(ok, lambda: app.heat_change_in_print(
+                True, lambda: app.gcode("TURN_OFF_HEATERS"))), "outline_danger",
                    icon="power", align="left", weight=1.25),
             Button(app.tr("Ayrıntı"), lambda: app.open("heat_chart"), "card",
                    icon="chart", align="left", right_icon="next", weight=1.0),
@@ -333,7 +335,8 @@ def heat_chart_page(app, arg):
                       size="med", align="right", weight=1.15),
             ]),
         ], pad=8, gap=4),
-        Row(44, [Button(app.tr("Hepsini kapat"), app.when(ok, lambda: app.gcode("TURN_OFF_HEATERS")), "outline_danger",
+        Row(44, [Button(app.tr("Hepsini kapat"), app.when(ok, lambda: app.heat_change_in_print(
+                True, lambda: app.gcode("TURN_OFF_HEATERS"))), "outline_danger",
                         icon="power", align="left")]),
     ]
 
@@ -342,7 +345,10 @@ def control_move(app):
     ok = app.ready and app.print_state != "printing"
     plot_on = bool(getattr(app, "plot_active", False))
     pen_fitted = bool(getattr(app, "plot_pen_fitted", False))
-    can_home = ok and not plot_on and not pen_fitted
+    # a paused part stands on the bed: Z homes by touching the bed at its middle, and with the motors off RESUME
+    # would have to home first
+    part_on_bed = app.printing and not plot_on
+    can_home = ok and not plot_on and not pen_fitted and not part_on_bed
     position = app.get("toolhead", "position", [0, 0, 0, 0])
     homed = app.get("toolhead", "homed_axes", "")
 
@@ -392,7 +398,7 @@ def control_move(app):
         segmented([Button("%g mm" % step, lambda s=step: set_step(s),
                           "segment" if step == app.jog_step else "segment_off") for step in JOG_STEPS]),
         Row(44, [Button(app.tr("XY sıfırla"), app.when(can_home, lambda: app.gcode("G28 X Y")), icon="home", align="left", weight=0.95),
-                 Button(app.tr("Motorları kapat"), app.when(ok, motors_off), icon="power", align="left", weight=1.28)]),
+                 Button(app.tr("Motorları kapat"), app.when(ok and not part_on_bed, motors_off), icon="power", align="left", weight=1.28)]),
     ]
 
 

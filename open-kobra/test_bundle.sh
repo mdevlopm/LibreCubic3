@@ -110,7 +110,7 @@ VK="$A/useremain/home/rinkhals/apps/vanilla-klipper"
     || fail "numpy kurulmadı"
 # numpy comes from the bundle's tar (no python3 needed), the open-kobra installer then skips it
 grep -q "numpy kuruldu\." "$A/useremain/open-kobra-bundle-install.log" || fail "numpy paketin tar'ından kurulmadı"
-[ ! -e "$VK/lib/python3.11/.open-kobra-numpy."* ] 2>/dev/null || fail "numpy geçici dizini kaldı"
+[ -z "$(find "$VK/lib/python3.11" -maxdepth 1 -name '.open-kobra-numpy.*')" ] || fail "numpy geçici dizini kaldı"
 H="$A/useremain/home/rinkhals"
 [ -f "$H/.open-kobra-version" ] || fail "open-kobra sürüm işareti yok"
 [ -f "$H/apps/kobra-screen/.enabled" ] && [ ! -f "$H/apps/kobra-screen/.disabled" ] || fail "kobra-screen etkin değil"

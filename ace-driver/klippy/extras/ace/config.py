@@ -99,6 +99,12 @@ GLOBAL_PURGE_LENGTH = None
 GLOBAL_PURGE_SPEED = None
 
 
+# Extra slow pulls (extruder + ACE at the same speed) when the toolhead sensor still sees
+# filament after the normal unload. The ACE moves filament by friction (a silicone roller), so
+# one fixed length is not always enough: up to 3 x 20 s, each ends as soon as the sensor clears.
+UNLOAD_EXTRA_PULLS = 3
+UNLOAD_PULL_SECONDS = 20.0
+
 # ========== Configuration Helpers ==========
 def read_ace_config(config):
     """
