@@ -325,6 +325,27 @@ restart_stopped_apps() {
     ensure_stock_ui_after_stop
 }
 
+# Copy first, then two renames: a power cut never leaves half a directory that looks like another version.
+rollback_dir() {
+    RB_NEW="$APP_SWAP_DIR/rollback.new"
+    RB_OLD="$APP_SWAP_DIR/rollback.old"
+    rm -rf "$RB_NEW" "$RB_OLD"
+    mkdir -p "$APP_SWAP_DIR" 2>/dev/null
+    if cp -PRp "$1" "$RB_NEW" 2>/dev/null && sync; then
+        if [ -e "$2" ] || [ -L "$2" ]; then
+            mv "$2" "$RB_OLD" || return 1
+        fi
+        mv "$RB_NEW" "$2" || return 1
+    else
+        # No room for both
+        rm -rf "$RB_NEW" "$2"
+        cp -PRp "$1" "$2" || return 1
+    fi
+    sync
+    rm -rf "$RB_OLD"
+    return 0
+}
+
 rollback() {
     if [ "$IN_ROLLBACK" = "1" ]; then
         return 0
@@ -349,7 +370,7 @@ rollback() {
                 continue
             fi
             # A plain file is replaced by one rename below; removing it first would lose it in a power cut
-            if { [ -d "$SRC" ] || [ -d "$TARGET" ] || [ -L "$TARGET" ]; } && ! rm -rf "$TARGET"; then
+            if { [ ! -d "$SRC" ] || [ -L "$SRC" ]; } && { [ -d "$SRC" ] || [ -d "$TARGET" ] || [ -L "$TARGET" ]; } && ! rm -rf "$TARGET"; then
                 ROLLBACK_FAILED=1
                 log_msg "GERİ ALMA BAŞARISIZ: /$REL — hedef temizlenemedi (elle kurtarın: $SRC)"
                 continue
@@ -360,7 +381,7 @@ rollback() {
                 continue
             fi
             if [ -d "$SRC" ] && [ ! -L "$SRC" ]; then
-                if ! cp -PRp "$SRC" "$TARGET"; then
+                if ! rollback_dir "$SRC" "$TARGET"; then
                     ROLLBACK_FAILED=1
                     log_msg "GERİ ALMA BAŞARISIZ: /$REL — dizin kopyalanamadı (elle kurtarın: $SRC)"
                 else
@@ -376,6 +397,7 @@ rollback() {
             fi
         done < "$RUN_BAK_DIR/modified.list"
     fi
+    [ "$ROLLBACK_FAILED" = "1" ] || rm -rf "$APP_SWAP_DIR" 2>/dev/null || true
 
     rm -rf "${ACE_EXT_DEST:-/nonexistent-open-kobra}.openkobra.new" "${ACE_EXT_DEST:-/nonexistent-open-kobra}.openkobra.old" 2>/dev/null || true
 
@@ -876,10 +898,15 @@ backup_or_mark_new "$VERSION_MARKER"
 # vanilla driver instead of restoring it.
 ACE_TARGETS_TMP="${TMPDIR:-/tmp}/openkobra_ace_targets_$$.txt"
 ACE_AUG_CHANGED=0
-ACE_IS_VANILLA=0
-if [ -f "$ACE_EXT_DEST/commands.py" ] && ! file_has_literal "$ACE_EXT_DEST/commands.py" "ACE_TANGLE_PROTECTION"; then
-    ACE_IS_VANILLA=1
-fi
+
+# Each file on its own: a cut uninstall leaves the vanilla driver next to our temperature_ace.py.
+is_vanilla_ace() {
+    case "$1" in
+        "$ACE_EXT_DEST") [ -f "$1/__init__.py" ] && [ -f "$1/commands.py" ] && ! file_has_literal "$1/commands.py" "ACE_TANGLE_PROTECTION" ;;
+        "$ACE_TEMP_DEST") [ -f "$1" ] && ! file_has_literal "$1" "ACE_LIMIT_DEBOUNCE_SAMPLES" ;;
+        *) return 1 ;;
+    esac
+}
 
 write_ace_targets_list() {
     {
@@ -895,12 +922,23 @@ augment_baseline_for_ace() {
     while IFS= read -r AUG_ABS; do
         [ -n "$AUG_ABS" ] || continue
         AUG_REL=$(rel_path "$AUG_ABS")
+        # A power cut between two renames (here or in the boot guard) leaves the original under its other name.
+        for AUG_LEFT in new old; do
+            if [ ! -e "$BASELINE_DIR/files/$AUG_REL" ] && [ -e "$BASELINE_DIR/files/$AUG_REL.$AUG_LEFT" ]; then
+                mv "$BASELINE_DIR/files/$AUG_REL.$AUG_LEFT" "$BASELINE_DIR/files/$AUG_REL" || return 1
+            fi
+        done
         # A vanilla-klipper update put its own (newer) driver there: that is the original now, not the old copy.
-        if [ "$ACE_IS_VANILLA" = "1" ] && [ -e "$AUG_ABS" ] && [ -e "$BASELINE_DIR/files/$AUG_REL" ]; then
+        if is_vanilla_ace "$AUG_ABS" && { [ -e "$BASELINE_DIR/files/$AUG_REL" ] || file_has_exact_line "$BASELINE_DIR/created.list" "$AUG_REL"; }; then
             rm -f "$BASELINE_DIR/ace-orig.md5"
+            mkdir -p "$BASELINE_DIR/files/$(dirname "$AUG_REL")" || return 1
             rm -rf "$BASELINE_DIR/files/$AUG_REL.new"
             cp -PRp "$AUG_ABS" "$BASELINE_DIR/files/$AUG_REL.new" && sync || return 1
             rm -rf "$BASELINE_DIR/files/$AUG_REL" && mv "$BASELINE_DIR/files/$AUG_REL.new" "$BASELINE_DIR/files/$AUG_REL" || return 1
+        fi
+        # Not there at the first install, but there is an original now: the uninstaller must restore it, not delete it
+        if [ -e "$BASELINE_DIR/files/$AUG_REL" ] && file_has_exact_line "$BASELINE_DIR/created.list" "$AUG_REL" && ! file_has_exact_line "$BASELINE_DIR/modified.list" "$AUG_REL"; then
+            printf '%s\n' "$AUG_REL" >> "$BASELINE_DIR/modified.list" || return 1
         fi
         if file_has_exact_line "$BASELINE_DIR/modified.list" "$AUG_REL" || file_has_exact_line "$BASELINE_DIR/created.list" "$AUG_REL"; then
             continue

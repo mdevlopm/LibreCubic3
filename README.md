@@ -60,7 +60,7 @@ The package never writes to Anycubic's stock files; it only adds files to the Ri
 - **Rinkhals** ([rinkhals-community/Rinkhals](https://github.com/rinkhals-community/Rinkhals)), the **vanilla-klipper app with ACE Pro support** ([Kobra-S1/vanilla-klipper-swu](https://github.com/Kobra-S1/vanilla-klipper-swu)) and Rinkhals' **Moonraker** app. The **all-in-one package** installs all of them; the regular package needs them installed first.
 - For the all-in-one package: stock firmware **2.4.6.7**. It refuses other versions without changing anything.
 - A USB stick formatted **FAT32** with an **MBR** partition table (GPT does not work).
-- At least 10 MB free on the printer.
+- About 60 MB free on the printer for the first installation, less for updates. The installer checks this before it changes anything.
 
 **Tested with:** Kobra 3 firmware 2.4.6.7, Rinkhals 20261101_01, vanilla-klipper 0.3, ACE Pro (Gen 1) firmware V1.3.863.
 
@@ -112,7 +112,7 @@ Details: [vanilla-klipper installation guide](https://github.com/Kobra-S1/vanill
 4. Remove the USB stick and **restart the printer.**
 5. To use the new touchscreen UI: on the printer screen open **Settings → Rinkhals → Manage apps**, tick `kobra-screen` and restart.
 
-To update, repeat step 2 with the new version's zip and restart the printer. Your settings are kept. Until the restart Klipper runs the old macros, and Plotter mode does not start ("Old macros: restart the printer"). If it still says so after the restart, you have edited `open_kobra_homing.cfg` and the installer left it alone; the new one is next to it as `open_kobra_homing.cfg.new`.
+To update, repeat step 2 with the new version's zip and restart the printer. Your settings are kept. Until the restart Klipper runs the old macros, and Plotter mode does not start ("Old macros: restart the printer"). If it still says so after the restart, you have edited `open_kobra_homing.cfg` and the installer left it alone; the new one is next to it as `open_kobra_homing.cfg.new`. Fixes in the macros only work after you have merged it into your file.
 
 > After updating Rinkhals or the vanilla-klipper app, install LibreCubic3 once more: those updates reset Klipper's extension folder. The boot guard restores LeviQ3 and the ACE driver, but numpy needs a reinstall.
 
@@ -152,7 +152,7 @@ Uninstalling does not delete your `printer.klipper.cfg`; saved settings such as 
 ## If something goes wrong
 
 - **The printer does not boot or hangs:** put an empty file named `.disable-rinkhals` in the root of a USB stick and restart the printer. The stock Anycubic software starts. Once fixed, an empty `.enable-rinkhals` file turns Rinkhals back on.
-- **The touchscreen UI does not start:** if `kobra-screen` crashes repeatedly it disables itself and brings back the stock screen. You can also go back from the screen with **Settings → Return to stock**.
+- **The touchscreen UI does not start:** if `kobra-screen` crashes repeatedly it disables itself and brings back the stock screen. During a print it does not: the print goes on and the screen is started again. You can also go back from the screen with **Settings → Return to stock**.
 - More installation and recovery notes: [open-kobra/README.md](open-kobra/README.md)
 
 ## Building from source

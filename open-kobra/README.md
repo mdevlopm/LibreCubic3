@@ -31,7 +31,7 @@ The installer checks these before touching anything; if one fails it exits with 
 2. **The printer is an Anycubic Kobra 3** (`"modelId": "20024"` in `/userdata/app/gk/config/api.cfg`).
 3. **The vanilla-klipper app is installed** (`klippy/extras` and `klippy/klippy.py` exist).
 4. **The Moonraker app (`40-moonraker`) is installed.**
-5. **At least 10 MB is free** on `/useremain`.
+5. **Enough space is free** on `/useremain`: 10 MB plus twice the package and the backup of the installed parts, about 50 MB in all when numpy is not installed yet.
 
 ## LeviQ3 persistence and the boot guard
 

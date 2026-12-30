@@ -227,6 +227,15 @@ is_rinkhals_sys_rel() {
     return 1
 }
 
+# After a vanilla-klipper update its own ACE driver is in place again: it stays, the saved original is older.
+is_vanilla_ace_target() {
+    case "$1" in
+        */klippy/extras/ace) [ -f "$ROOT/$1/__init__.py" ] && [ -f "$ROOT/$1/commands.py" ] && ! file_has_literal "$ROOT/$1/commands.py" "ACE_TANGLE_PROTECTION" ;;
+        */klippy/extras/temperature_ace.py) [ -f "$ROOT/$1" ] && ! file_has_literal "$ROOT/$1" "ACE_LIMIT_DEBOUNCE_SAMPLES" ;;
+        *) return 1 ;;
+    esac
+}
+
 is_allowed_manifest_rel() {
     REL_CHK="$1"
     case "$REL_CHK" in
@@ -521,6 +530,9 @@ if [ -d "$BASELINE_DIR" ]; then
         if [ "$RINKHALS_DIR_PRESENT" = "0" ] && is_rinkhals_sys_rel "$REL"; then
             continue
         fi
+        if is_vanilla_ace_target "$REL"; then
+            continue
+        fi
         SRC="$BASELINE_DIR/files/$REL"
         if [ ! -e "$SRC" ] && [ ! -L "$SRC" ]; then
             abort_uninstall "Yedek dosyası eksik ($SRC) — hiçbir uygulama veya yapılandırma silinmeden durduruldu."
@@ -546,6 +558,13 @@ if [ "$HAS_VALID_BASELINE" = "1" ] && [ -f "$BASELINE_DIR/ace-orig.md5" ]; then
         ACE_EXP=$(printf '%s\n' "$ACE_MLINE" | awk '{print $1}')
         ACE_REL_FILE=$(printf '%s\n' "$ACE_MLINE" | awk '{$1=""; sub(/^[ \t]+/, ""); print}')
         if [ "$RINKHALS_DIR_PRESENT" = "0" ] && is_rinkhals_sys_rel "$ACE_REL_FILE"; then
+            continue
+        fi
+        case "$ACE_REL_FILE" in
+            */klippy/extras/ace/*) ACE_REL_TARGET="${ACE_REL_FILE%%/klippy/extras/ace/*}/klippy/extras/ace" ;;
+            *) ACE_REL_TARGET="$ACE_REL_FILE" ;;
+        esac
+        if is_vanilla_ace_target "$ACE_REL_TARGET"; then
             continue
         fi
         if [ ! -f "$BASELINE_DIR/files/$ACE_REL_FILE" ]; then
@@ -684,6 +703,10 @@ if [ "$HAS_VALID_BASELINE" = "1" ]; then
         if [ -f "$BASELINE_DIR/modified.list" ] && awk -v t="$REL" '$0 == t { f=1; exit } END { exit !f }' "$BASELINE_DIR/modified.list"; then
             continue
         fi
+        if is_vanilla_ace_target "$REL"; then
+            log_msg "Atlandı (vanilla-klipper kendi ACE sürücüsünü getirmiş): /$REL"
+            continue
+        fi
         TARGET="$ROOT/$REL"
         if [ -e "$TARGET" ] || [ -L "$TARGET" ]; then
             rm -rf "$TARGET" || {
@@ -781,6 +804,11 @@ if [ "$HAS_VALID_BASELINE" = "1" ]; then
         fi
         if [ "$RINKHALS_DIR_PRESENT" = "0" ] && is_rinkhals_sys_rel "$REL"; then
             log_msg "Atlandı (Rinkhals dizini yok): /$REL"
+            continue
+        fi
+        if is_vanilla_ace_target "$REL"; then
+            log_msg "Atlandı (vanilla-klipper kendi ACE sürücüsünü geri koymuş): /$REL"
+            rm -rf "$ROOT/$REL.openkobra.restore.new" "$ROOT/$REL.openkobra.restore.old" "$ROOT/$REL.openkobra.restore.tmp"
             continue
         fi
         SRC="$BASELINE_DIR/files/$REL"

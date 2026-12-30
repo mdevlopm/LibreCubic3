@@ -71,13 +71,12 @@ def walk_preview_screens(lang, theme_name=None, on_shot=None):
         press("Vazgeç")
         printer.status["extruder"]["target"] = 0.0
         printer.status["heater_bed"]["target"] = 0.0
+        printer.status["print_stats"]["state"] = "standby"       # while printing it asks something else
         app.refresh()
         press("PLA"); shot()                                     # 11 "start heating?" confirmation
         press("Vazgeç")
         printer.status["extruder"]["target"] = 210.0
         printer.status["heater_bed"]["target"] = 60.0
-        app.refresh()
-        printer.status["print_stats"]["state"] = "standby"
         app.refresh()
         press("Hareket"); app.press("", icon="home"); shot()     # 12 control: move (homed)
         press("Diğer"); shot()                                   # 13 control: lights, fan, extruder

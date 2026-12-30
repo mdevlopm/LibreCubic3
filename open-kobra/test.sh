@@ -1959,7 +1959,7 @@ printf '# fake ace driver package\nVALUE = 1\n' > "$FAKE_ACE/klippy/extras/ace/_
 printf 'import os\n\n\ndef run():\n    return os.getcwd()\n' > "$FAKE_ACE/klippy/extras/ace/manager.py"
 printf 'raise SystemExit(1)  # tests must never be packaged\n' > "$FAKE_ACE/klippy/extras/ace/test_manager.py"
 printf 'junk' > "$FAKE_ACE/klippy/extras/ace/__pycache__/manager.cpython-311.pyc"
-printf '# fake temperature_ace\n' > "$FAKE_ACE/klippy/extras/temperature_ace.py"
+printf '# fake temperature_ace\nACE_LIMIT_DEBOUNCE_SAMPLES = 3\n' > "$FAKE_ACE/klippy/extras/temperature_ace.py"
 printf '# NEW ace_K3.cfg from driver\n[ace]\ntangle_detection: True\n' > "$FAKE_ACE/config/ace_K3.cfg"
 printf '9.9.9-test\n' > "$FAKE_ACE/VERSION"
 
@@ -2152,6 +2152,84 @@ cmp -s "$UPD_EXT/ace/manager.py" "$UPD_ACE/klippy/extras/ace/manager.py" || fail
 cmp -s "$UPD_EXT/temperature_ace.py" "$UPD_ACE/klippy/extras/temperature_ace.py" || fail "Bekçi temperature_ace.py'yi geri yüklemedi"
 run_swu_on_fake_root "$UNINSTALL_SWU" "$ACE_UPD" >/dev/null || fail "Güncelleme sonrası kaldırma başarısız"
 diff -r "$UPD_EXT/ace" "$WORK/upd_vanilla_ace" >/dev/null 2>&1 || fail "Kaldırma YENİ vanilla ACE sürücüsünü geri koymalıydı"
+
+# The same update, but uninstalled before the guard ran (or with an old guard): the new vanilla driver stays.
+# Then the cuts: guard stopped between its two copies, and baseline renames that were stopped half way.
+upd_root() {
+    ACE_UPD="$WORK/ace_upd_$1"
+    ace_make_root "$ACE_UPD"
+    UPD_EXT="$ACE_UPD/useremain/home/rinkhals/apps/vanilla-klipper/klippy/extras"
+    UPD_BASE="$ACE_UPD/useremain/bak/open-kobra-baseline/files/useremain/home/rinkhals/apps/vanilla-klipper/klippy/extras"
+    run_swu_on_fake_root "$WORK/dist_upd/install/aGVscF9zb3Nf/update.swu" "$ACE_UPD" >/dev/null || fail "$1: kurulum başarısız"
+    [ -d "$UPD_BASE/ace" ] || fail "$1: test düzeni bozuk, yedekte ace yok"
+    printf 'NEW VANILLA commands\n' > "$UPD_EXT/ace/commands.py"
+    printf 'NEW VANILLA temperature_ace\n' > "$UPD_EXT/temperature_ace.py"
+}
+upd_guard() {
+    OPEN_KOBRA_ROOT="$ACE_UPD" "$ACE_UPD/useremain/home/rinkhals/apps/05-open-kobra-guard/app.sh" start || fail "$1: bekçi 0 dönmeli"
+    cmp -s "$UPD_EXT/ace/commands.py" "$UPD_ACE/klippy/extras/ace/commands.py" || fail "$1: bekçi commands.py'yi geri yüklemedi"
+    cmp -s "$UPD_EXT/temperature_ace.py" "$UPD_ACE/klippy/extras/temperature_ace.py" || fail "$1: bekçi temperature_ace.py'yi geri yüklemedi"
+}
+upd_uninstall() {
+    run_swu_on_fake_root "$UNINSTALL_SWU" "$ACE_UPD" >/dev/null || fail "$1: kaldırma başarısız"
+    [ "$(cat "$UPD_EXT/ace/commands.py")" = "NEW VANILLA commands" ] || fail "$1: kaldırma yeni vanilla commands.py'yi korumalıydı"
+    [ "$(cat "$UPD_EXT/temperature_ace.py")" = "NEW VANILLA temperature_ace" ] || fail "$1: kaldırma yeni vanilla temperature_ace.py'yi korumalıydı"
+}
+upd_root kaldirma_hemen
+upd_uninstall kaldirma_hemen
+
+upd_root bekci_yarida
+upd_guard bekci_yarida
+printf 'NEW VANILLA temperature_ace\n' > "$UPD_EXT/temperature_ace.py"
+upd_guard bekci_yarida
+upd_uninstall bekci_yarida
+
+# Uninstall cut between the two files, then a reinstall: our temperature_ace.py must not become "the original"
+ACE_UPD="$WORK/ace_upd_yarim_kaldirma"
+ace_make_root "$ACE_UPD"
+UPD_EXT="$ACE_UPD/useremain/home/rinkhals/apps/vanilla-klipper/klippy/extras"
+run_swu_on_fake_root "$WORK/dist_upd/install/aGVscF9zb3Nf/update.swu" "$ACE_UPD" >/dev/null || fail "yarim_kaldirma: kurulum başarısız"
+printf 'ORIGINAL commands\n' > "$UPD_EXT/ace/commands.py"
+mkdir -p "$UPD_EXT/ace.openkobra.restore.old"
+cp -PRp "$ACE_UPD" "$ACE_UPD.2"
+run_swu_on_fake_root "$WORK/dist_upd/install/aGVscF9zb3Nf/update.swu" "$ACE_UPD" >/dev/null || fail "yarim_kaldirma: yeniden kurulum başarısız"
+run_swu_on_fake_root "$UNINSTALL_SWU" "$ACE_UPD" >/dev/null || fail "yarim_kaldirma: kaldırma başarısız"
+cmp -s "$UPD_EXT/temperature_ace.py" "$ACE_UPD.snap/vanilla-klipper/klippy/extras/temperature_ace.py" || fail "yarim_kaldirma: orijinal temperature_ace.py geri gelmeliydi"
+run_swu_on_fake_root "$UNINSTALL_SWU" "$ACE_UPD.2" >/dev/null || fail "yarim_kaldirma: ikinci kaldırma başarısız"
+[ ! -e "$ACE_UPD.2/useremain/home/rinkhals/apps/vanilla-klipper/klippy/extras/ace.openkobra.restore.old" ] || fail "yarim_kaldirma: geçici klasör kaldı"
+
+# The first install found no ACE driver at all; it came with a later vanilla-klipper update
+for UPD_HOW in hemen bekci kurulum; do
+    ACE_UPD="$WORK/ace_upd_sonradan_$UPD_HOW"
+    ace_make_root "$ACE_UPD"
+    UPD_EXT="$ACE_UPD/useremain/home/rinkhals/apps/vanilla-klipper/klippy/extras"
+    rm -rf "$UPD_EXT/ace"; rm -f "$UPD_EXT/temperature_ace.py"
+    run_swu_on_fake_root "$WORK/dist_upd/install/aGVscF9zb3Nf/update.swu" "$ACE_UPD" >/dev/null || fail "sonradan_$UPD_HOW: kurulum başarısız"
+    printf 'NEW VANILLA init\n' > "$UPD_EXT/ace/__init__.py"
+    printf 'NEW VANILLA commands\n' > "$UPD_EXT/ace/commands.py"
+    printf 'NEW VANILLA temperature_ace\n' > "$UPD_EXT/temperature_ace.py"
+    case "$UPD_HOW" in
+        bekci) upd_guard "sonradan_$UPD_HOW" ;;
+        kurulum) run_swu_on_fake_root "$WORK/dist_upd/install/aGVscF9zb3Nf/update.swu" "$ACE_UPD" >/dev/null || fail "sonradan_$UPD_HOW: yeniden kurulum başarısız" ;;
+    esac
+    upd_uninstall "sonradan_$UPD_HOW"
+done
+
+for UPD_LEFT in new old; do
+    upd_root "yedek_$UPD_LEFT"
+    mv "$UPD_BASE/ace" "$UPD_BASE/ace.$UPD_LEFT"
+    rm -f "$ACE_UPD/useremain/bak/open-kobra-baseline/ace-orig.md5"
+    upd_guard "yedek_$UPD_LEFT"
+    [ "$(cat "$UPD_BASE/ace/commands.py")" = "NEW VANILLA commands" ] || fail "yedek_$UPD_LEFT: bekçi yeni orijinali saklamadı"
+    upd_uninstall "yedek_$UPD_LEFT"
+
+    upd_root "kurulum_$UPD_LEFT"
+    mv "$UPD_BASE/ace" "$UPD_BASE/ace.$UPD_LEFT"
+    rm -f "$ACE_UPD/useremain/bak/open-kobra-baseline/ace-orig.md5"
+    run_swu_on_fake_root "$WORK/dist_upd/install/aGVscF9zb3Nf/update.swu" "$ACE_UPD" >/dev/null || fail "kurulum_$UPD_LEFT: yeniden kurulum başarısız"
+    cmp -s "$UPD_EXT/ace/commands.py" "$UPD_ACE/klippy/extras/ace/commands.py" || fail "kurulum_$UPD_LEFT: sürücü kurulmadı"
+    upd_uninstall "kurulum_$UPD_LEFT"
+done
 
 pass "ACE sürücüsü: kurulum, yeniden kurulum, kaldırma (bayt bayt), eski baseline, geri alma, kesinti, bozuk yedek, yerleşik klipper ve sürücüsüz paket testleri geçti"
 

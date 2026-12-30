@@ -12,7 +12,7 @@ Normally it is installed by the LibreCubic3 USB package (see the [main README](.
   - kobra-screen runs in **open mode** (vanilla-klipper + kobra-screen). On start the stock `K3SysUi` process is stopped completely with `SIGTERM`/`SIGKILL` (not `SIGSTOP`).
   - If `rinkhals-ui.py` is opened, the touch grab and draw loop are released; when it closes, `K3SysUi` is stopped again and the screen is taken back.
   - After `K3SysUi` stops, the `app.sh` supervisor and `kobra_screen/network.py` keep `wlan0`, `wpa_supplicant` and `udhcpc` up and reconnect when the link drops.
-  - If kobra-screen fails to start or crashes repeatedly, the supervisor disables both kobra-screen and vanilla-klipper and restarts `K3SysUi`, so the next boot is guaranteed to be **stock mode**.
+  - If kobra-screen fails to start or crashes repeatedly, the supervisor disables both kobra-screen and vanilla-klipper and restarts `K3SysUi`, so the next boot is guaranteed to be **stock mode**. While a print is running or paused it does not do this: the print goes on and the screen is started again.
   - **Settings → Return to stock** (also on the "no connection" screen) asks for confirmation, disables kobra-screen and vanilla-klipper and reboots into stock mode (`gklib` + `K3SysUi`).
 
 ## Package layout

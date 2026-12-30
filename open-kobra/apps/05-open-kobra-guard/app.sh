@@ -386,21 +386,54 @@ ensure_cfg_restored() {
     [ -s "$DST_CFG" ] && "$CHECK_FN" "$DST_CFG"
 }
 
+list_has_line() {
+    awk -v t="$2" '$0 == t { f=1; exit } END { exit !f }' "$1" 2>/dev/null
+}
+
+# The uninstaller restores what modified.list names; a file that only came with a vanilla-klipper update is not in it yet.
+ace_original_listed() {
+    [ -e "$ACE_BASE/$1" ] && list_has_line "$ACE_BL/created.list" "$ACE_REL/$1" || return 0
+    list_has_line "$ACE_BL/modified.list" "$ACE_REL/$1" || printf '%s\n' "$ACE_REL/$1" >> "$ACE_BL/modified.list"
+}
+
 # A vanilla-klipper update copies its own ACE driver over ours (Klipper then starts, but tool changes and the start
 # macro lose what they rely on). Put ours back and keep the new vanilla driver as the original for the uninstaller.
 restore_ace_driver() {
     ACE_SRC="$STATE_DIR/ace-driver"
     ACE_EXT="$1/klippy/extras"
-    ACE_BASE="$ROOT/useremain/bak/open-kobra-baseline/files${ACE_EXT#"$ROOT"}"
+    ACE_REL="${ACE_EXT#"$ROOT/"}"
+    ACE_BL="$ROOT/useremain/bak/open-kobra-baseline"
+    ACE_BASE="$ACE_BL/files/$ACE_REL"
     [ -f "$ACE_SRC/ace/commands.py" ] && [ -f "$ACE_SRC/temperature_ace.py" ] || return 0
-    grep -q ACE_TANGLE_PROTECTION "$ACE_EXT/ace/commands.py" 2>/dev/null && return 0
+    # A power cut between two renames (here or in the installer) leaves the saved original under its other name
+    for ACE_LEFT in ace.new ace.old; do
+        if [ ! -e "$ACE_BASE/ace" ] && [ -d "$ACE_BASE/$ACE_LEFT" ]; then
+            mv "$ACE_BASE/$ACE_LEFT" "$ACE_BASE/ace"
+        fi
+    done
+    ace_original_listed ace
+    ace_original_listed temperature_ace.py
+    if grep -q ACE_TANGLE_PROTECTION "$ACE_EXT/ace/commands.py" 2>/dev/null; then
+        # The last start was cut between the two copies below
+        grep -q ACE_LIMIT_DEBOUNCE_SAMPLES "$ACE_EXT/temperature_ace.py" 2>/dev/null || atomic_copy_file "$ACE_SRC/temperature_ace.py" "$ACE_EXT/temperature_ace.py"
+        return 0
+    fi
     rm -rf "$ACE_EXT/ace.openkobra.new"
     cp -PRp "$ACE_SRC/ace" "$ACE_EXT/ace.openkobra.new" 2>/dev/null && sync || return 0
-    if [ -d "$ACE_EXT/ace" ] && [ -d "$ACE_BASE/ace" ]; then
-        rm -f "$ROOT/useremain/bak/open-kobra-baseline/ace-orig.md5"
-        cp -p "$ACE_EXT/temperature_ace.py" "$ACE_BASE/temperature_ace.py" 2>/dev/null
-        mv "$ACE_BASE/ace" "$ACE_BASE/ace.old" && mv "$ACE_EXT/ace" "$ACE_BASE/ace"
+    if [ -f "$ACE_EXT/ace/__init__.py" ] && [ -f "$ACE_EXT/ace/commands.py" ] && [ -f "$ACE_BL/modified.list" ]; then
+        rm -f "$ACE_BL/ace-orig.md5"
+        mkdir -p "$ACE_BASE"
+        if [ -f "$ACE_EXT/temperature_ace.py" ] && ! grep -q ACE_LIMIT_DEBOUNCE_SAMPLES "$ACE_EXT/temperature_ace.py"; then
+            cp -p "$ACE_EXT/temperature_ace.py" "$ACE_BASE/temperature_ace.py" 2>/dev/null
+            ace_original_listed temperature_ace.py
+        fi
+        if [ -d "$ACE_BASE/ace" ]; then
+            rm -rf "$ACE_BASE/ace.old"
+            mv "$ACE_BASE/ace" "$ACE_BASE/ace.old"
+        fi
+        mv "$ACE_EXT/ace" "$ACE_BASE/ace"
         rm -rf "$ACE_BASE/ace.old"
+        ace_original_listed ace
     fi
     rm -rf "$ACE_EXT/ace"
     if mv "$ACE_EXT/ace.openkobra.new" "$ACE_EXT/ace" && atomic_copy_file "$ACE_SRC/temperature_ace.py" "$ACE_EXT/temperature_ace.py"; then
@@ -513,7 +546,7 @@ version() {
             return 0
         fi
     fi
-    printf '0.3.14\n'
+    printf '0.3.15\n'
 }
 
 case "${1:-}" in
